@@ -22,7 +22,9 @@ pub fn suggest_mapping(headers: &[String]) -> ColumnMapping {
     for (index, header) in headers.iter().enumerate() {
         let normalized = normalize_header(header);
         match normalized.as_str() {
-            "incnumber" | "incidentnumber" | "number" => mapping.incident_number = Some(index),
+            "incnumber" | "incidentnumber" | "ticketnumber" | "number" => {
+                mapping.incident_number = Some(index)
+            }
             "incshortdescription" | "shortdescription" | "summary" => {
                 mapping.short_description = Some(index)
             }
@@ -252,6 +254,13 @@ mod tests {
         assert_eq!(mapping.short_description, Some(1));
         assert_eq!(mapping.category, Some(2));
         assert_eq!(mapping.assignment_group, Some(3));
+    }
+
+    #[test]
+    fn suggests_ticket_number_as_incident_number() {
+        let mapping = suggest_mapping(&["Ticket Number".to_owned(), "Summary".to_owned()]);
+
+        assert_eq!(mapping.incident_number, Some(0));
     }
 
     #[test]

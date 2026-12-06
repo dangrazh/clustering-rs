@@ -726,15 +726,21 @@ function renderPivotResponse(target, pivot) {
       (row, rowIndex) =>
         `<tr class="pivot-data-row${row.total ? " pivot-total-row" : ""}" data-pivot-row="${rowIndex}" tabindex="0">${row.cells
           .map(
-            (cell, column) =>
-              `<td class="${numericColumns.has(column) ? "numeric pivot-value" : ""}" data-pivot-column="${column}" title="${
-                numericColumns.has(column) ? "Double-click to filter records" : escapeHtml(cell)
-              }">${escapeHtml(cell)}</td>`
+            (cell, column) => renderPivotCell(cell, column, numericColumns.has(column))
           )
           .join("")}</tr>`
     )
     .join("")}</tbody></table>`;
   bindPivotRowSelection(target, pivot);
+}
+
+// Counts open their records in Results with a single click, like the links in the Results table.
+function renderPivotCell(cell, column, numeric) {
+  const text = escapeHtml(cell);
+  if (!numeric) return `<td title="${text}">${text}</td>`;
+  const value = String(cell ?? "").trim();
+  if (!value || value === "0") return `<td class="numeric">${text}</td>`;
+  return `<td class="numeric"><button class="pivot-link" type="button" data-pivot-column="${column}" title="Show these records in Results">${text}</button></td>`;
 }
 
 function bindPivotRowSelection(target, pivot) {
@@ -746,17 +752,16 @@ function bindPivotRowSelection(target, pivot) {
       showPivotContextMenu(event.clientX, event.clientY);
     });
     row.addEventListener("keydown", (event) => {
-      if (event.key === "Enter") {
+      if (event.key === "Enter" && event.target === row) {
         selectPivotRow(row);
         applySelectedPivotDrilldown();
       }
     });
   });
-  target.querySelectorAll(".pivot-value").forEach((cell) => {
-    cell.addEventListener("dblclick", (event) => {
-      event.preventDefault();
-      const rowIndex = Number(cell.closest(".pivot-data-row")?.dataset.pivotRow);
-      const tableColumn = Number(cell.dataset.pivotColumn);
+  target.querySelectorAll(".pivot-link").forEach((link) => {
+    link.addEventListener("click", () => {
+      const rowIndex = Number(link.closest(".pivot-data-row")?.dataset.pivotRow);
+      const tableColumn = Number(link.dataset.pivotColumn);
       applyPivotCellFilters(pivot, rowIndex, tableColumn);
     });
   });

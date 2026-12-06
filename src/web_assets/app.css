@@ -984,8 +984,23 @@ body.is-resizing .column-resizer::after {
   text-align: right;
 }
 
-.pivot-table .pivot-value {
+.pivot-table .pivot-link {
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  color: var(--list-link);
+  font: inherit;
+  font-variant-numeric: tabular-nums;
+  text-decoration: none;
   cursor: pointer;
+}
+
+.pivot-table .pivot-link:hover,
+.pivot-table .pivot-link:focus-visible {
+  color: var(--accent);
+  text-decoration: underline;
 }
 
 .pivot-data-row {
