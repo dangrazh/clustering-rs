@@ -230,6 +230,25 @@ pub(super) async fn route(
                 .unwrap_or(0);
             return json_response(StatusCode::OK, &store.dashboard_page(&user, offset).await?);
         }
+        if method == Method::GET && path == "/api/dashboard/analyses" {
+            let offset = parse_query(uri.query())
+                .get("offset")
+                .map(|v| v.parse::<i64>())
+                .transpose()?
+                .unwrap_or(0);
+            return json_response(StatusCode::OK, &store.dashboard_analyses(offset).await?);
+        }
+        if method == Method::GET && path == "/api/dashboard/assigned" {
+            let offset = parse_query(uri.query())
+                .get("offset")
+                .map(|v| v.parse::<i64>())
+                .transpose()?
+                .unwrap_or(0);
+            return json_response(
+                StatusCode::OK,
+                &store.dashboard_assigned(&user, offset).await?,
+            );
+        }
         if method == Method::GET && path == "/api/dashboard/assigned-all" {
             let offset = parse_query(uri.query())
                 .get("offset")

@@ -115,6 +115,8 @@ pub(crate) fn routine_response(
             "/healthz"
                 | "/api/jobs"
                 | "/api/dashboard/data"
+                | "/api/dashboard/analyses"
+                | "/api/dashboard/assigned"
                 | "/api/maintenance"
                 | "/api/admin/status"
         ) || (!path.starts_with("/api/")

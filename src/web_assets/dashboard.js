@@ -7,7 +7,7 @@ const quadrants=[["assigned","My assigned work"],["mine","My analyses"],["assign
 export async function initializeDashboard(openAnalysis){
   const saved=await json("/api/dashboard/preferences");
   const prefs={version:1,mine:{search:"",archived:false,...saved.mine},all:{search:"",archived:false,...saved.all},assigned:{archived:false,status:"",...saved.assigned},assignedAll:{archived:false,status:"",assignee:"",...saved.assignedAll},expanded:Array.isArray(saved.expanded)?saved.expanded:[]};
-  const sections={},grid=document.getElementById("dashboardGrid");let data=null,busy=false,again=false,dirty=false,saving=false,signature="",dataDirty=true;
+  const sections={},grid=document.getElementById("dashboardGrid");const data={analyses:null,assigned:null,assignedAll:null},signatures={},errors={};let busy=false,again=false,dirty=false,saving=false,dataDirty=true;
   const isVisible=()=>document.getElementById("dashboard").classList.contains("active")&&!document.hidden;
   const saveStatus=document.getElementById("dashboardSave");
   function changed(){dirty=true;saveStatus.textContent="Saving dashboard settings…";render();}
@@ -83,17 +83,34 @@ export async function initializeDashboard(openAnalysis){
       if(counter.groups>groupLimits[key])list.append(moreButton("Show more assigned clusters",()=>{groupLimits[key]+=100;assignedList(key);}));
     });
   }
-  async function fetchData(){
-    const result={analyses:[],assigned:[],assignedAll:[]};let offset=0;
-    do{const page=await json(`/api/dashboard/data?offset=${offset}`);result.analyses.push(...page.analyses);result.assigned.push(...page.assigned);offset=page.nextOffset;}while(offset!=null);
-    offset=0;do{const page=await json(`/api/dashboard/assigned-all?offset=${offset}`);result.assignedAll.push(...page.assigned);offset=page.nextOffset;}while(offset!=null);
-    result.analyses=[...new Map(result.analyses.map(a=>[a.id,a])).values()];
-    result.assigned=[...new Map(result.assigned.map(a=>[`${a.analysisId}:${a.entity}`,a])).values()];
-    result.assignedAll=[...new Map(result.assignedAll.map(a=>[`${a.assignee.id}:${a.analysisId}:${a.entity}`,a])).values()];
-    return result;
+  // Each list set loads on its own, so the analyses lists show without waiting for assignments.
+  // The assigned lists also need the analyses, for their names and archived state.
+  const parts={
+    analyses:{url:"/api/dashboard/analyses",field:"analyses",key:a=>a.id},
+    assigned:{url:"/api/dashboard/assigned",field:"assigned",key:a=>`${a.analysisId}:${a.entity}`},
+    assignedAll:{url:"/api/dashboard/assigned-all",field:"assigned",key:a=>`${a.assignee.id}:${a.analysisId}:${a.entity}`},
+  };
+  const needs={assigned:["analyses","assigned"],mine:["analyses"],assignedAll:["analyses","assignedAll"],all:["analyses"]};
+  async function fetchPart({url,field,key}){
+    const items=[];let offset=0;
+    do{const page=await json(`${url}?offset=${offset}`);items.push(...page[field]);offset=page.nextOffset;}while(offset!=null);
+    return[...new Map(items.map(i=>[key(i),i])).values()];
   }
-  function render(){if(data){assignedList("assigned");analysisList("mine");assignedList("assignedAll");analysisList("all");}}
-  async function refresh(){if(!isVisible())return;if(busy){again=true;return;}busy=true;try{do{again=false;if(!dataDirty)break;dataDirty=false;try{const value=await fetchData();for(const [k] of quadrants)sections[k].error.textContent="";const next=JSON.stringify(value);if(next!==signature){data=value;signature=next;guard.run(render);}}catch(e){dataDirty=true;for(const [k] of quadrants)sections[k].error.textContent=`Unable to refresh: ${e.message}`;}}while(again&&isVisible());}finally{busy=false;}}
+  function renderList(key){if(needs[key].every(part=>data[part]))(key==="mine"||key==="all"?analysisList:assignedList)(key);}
+  function render(){for(const [key] of quadrants)renderList(key);}
+  // Lists waiting for an open select menu to close; every waiting list is drawn then.
+  const pendingLists=new Set();
+  function show(keys){for(const key of keys)pendingLists.add(key);guard.run(()=>{const keys=quadrants.map(([k])=>k).filter(k=>pendingLists.has(k));pendingLists.clear();keys.forEach(renderList);});}
+  function showErrors(){for(const [key] of quadrants){const failed=needs[key].find(part=>errors[part]);sections[key].error.textContent=failed?`Unable to refresh: ${errors[failed]}`:"";}}
+  async function load(name){
+    try{
+      const value=await fetchPart(parts[name]);delete errors[name];
+      const text=JSON.stringify(value);
+      if(text!==signatures[name]){data[name]=value;signatures[name]=text;show(quadrants.map(([k])=>k).filter(k=>needs[k].includes(name)));}
+    }catch(e){dataDirty=true;errors[name]=e.message;}
+    showErrors();
+  }
+  async function refresh(){if(!isVisible())return;if(busy){again=true;return;}busy=true;try{do{again=false;if(!dataDirty)break;dataDirty=false;await Promise.all(Object.keys(parts).map(load));}while(again&&isVisible());}finally{busy=false;}}
   // Every list here can change with an analysis, except through comments and column types.
   const guard=menuGuard(document.getElementById("dashboard"));
   window.addEventListener("app-change",e=>{const d=e.detail;if(d.resourceKind==="analysis"&&!DETAIL_CHANGES.has(d.change?.kind)){dataDirty=true;refresh();}});

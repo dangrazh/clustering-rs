@@ -174,7 +174,15 @@ impl Store {
     pub async fn dashboard_data(&self, user: &User) -> Result<Value> {
         self.dashboard_page(user, 0).await
     }
+    /// Analyses and assigned work in one page, as before both had their own endpoint.
     pub async fn dashboard_page(&self, user: &User, offset: i64) -> Result<Value> {
+        let analyses = self.dashboard_analyses(offset).await?;
+        let assigned = self.dashboard_assigned(user, offset).await?;
+        let next = analyses["nextOffset"].as_i64().or(assigned["nextOffset"].as_i64());
+        Ok(json!({"analyses":analyses["analyses"],"assigned":assigned["assigned"],"nextOffset":next}))
+    }
+    /// Every analysis, newest first, 500 per page.
+    pub async fn dashboard_analyses(&self, offset: i64) -> Result<Value> {
         ensure!(
             (0..=10_000_000).contains(&offset),
             "Invalid dashboard offset"
@@ -185,19 +193,83 @@ impl Store {
         while let Some(r) = rows.next().await? {
             analyses.push(json!({"id":r.get::<String>(0)?,"name":r.get::<String>(1)?,"created":r.get::<i64>(2)?,"archived":r.get::<i64>(3)?!=0,"owner":{"id":r.get::<String>(4)?,"name":r.get::<String>(5)?},"version":r.get::<i64>(6)?}));
         }
-        let mut rows=c.query("SELECT d.analysis,d.entity,d.parent,COALESCE(e.label,d.label),d.incidents,e.workflow,p.workflow,COALESCE(p.label,pd.label),pd.incidents FROM dashboard_entities d JOIN dashboard_entities pd ON pd.analysis=d.analysis AND pd.entity=d.parent LEFT JOIN reviewers own ON own.analysis=d.analysis AND own.entity=d.entity LEFT JOIN reviewers r ON r.analysis=d.analysis AND r.entity=d.parent JOIN entities e ON e.analysis=d.analysis AND e.entity=d.entity JOIN entities p ON p.analysis=d.analysis AND p.entity=d.parent WHERE CASE WHEN own.value IS NOT NULL AND own.value<>'null' THEN own.user_id ELSE r.user_id END=? ORDER BY d.analysis,CAST(d.parent AS INTEGER),d.entity LIMIT 501 OFFSET ?",params![user.id.clone(),offset]).await?;
-        let mut assigned = vec![];
-        while let Some(r) = rows.next().await? {
-            let own: Option<Workflow> = serde_json::from_str(&r.get::<String>(5)?)?;
-            let parent: Option<Workflow> = serde_json::from_str(&r.get::<String>(6)?)?;
-            let workflow = own.or(parent).unwrap_or_default();
-            assigned.push(json!({"analysisId":r.get::<String>(0)?,"entity":r.get::<String>(1)?,"parent":r.get::<String>(2)?,"label":r.get::<String>(3)?,"incidents":r.get::<i64>(4)?,"status":workflow.status,"parentLabel":r.get::<String>(7)?,"parentIncidents":r.get::<i64>(8)?}));
-        }
-        let more = analyses.len() > 500 || assigned.len() > 500;
+        let more = analyses.len() > 500;
         analyses.truncate(500);
-        assigned.truncate(500);
-        Ok(
-            json!({"analyses":analyses,"assigned":assigned,"nextOffset":if more {Some(offset+500)} else {None}}),
-        )
+        Ok(json!({"analyses":analyses,"nextOffset":more.then_some(offset+500)}))
+    }
+    /// Clusters and themes assigned to `user`, 500 per page. A theme without a reviewer of
+    /// its own inherits its cluster's reviewer.
+    ///
+    /// Both lookups start from the user's own reviewer rows (index `reviewer_user`), so the
+    /// cost follows the user's assignments rather than the number of stored analyses.
+    pub async fn dashboard_assigned(&self, user: &User, offset: i64) -> Result<Value> {
+        ensure!(
+            (0..=10_000_000).contains(&offset),
+            "Invalid dashboard offset"
+        );
+        const COLUMNS: &str = "SELECT d.analysis,d.entity,d.parent,COALESCE(e.label,d.label),d.incidents,e.workflow,p.workflow,COALESCE(p.label,pd.label),pd.incidents";
+        const DETAILS: &str = "JOIN dashboard_entities pd ON pd.analysis=d.analysis AND pd.entity=d.parent              JOIN entities e ON e.analysis=d.analysis AND e.entity=d.entity              JOIN entities p ON p.analysis=d.analysis AND p.entity=d.parent";
+        const ORDER: &str = "ORDER BY d.analysis,CAST(d.parent AS INTEGER),d.entity LIMIT ?";
+        // Each lookup returns its first `offset + 501` rows; merged, they give the page.
+        let limit = offset + 501;
+        let c = self.connect().await?;
+        // Clusters and themes with a reviewer of their own: that reviewer is the user.
+        let own = format!(
+            "{COLUMNS} FROM reviewers own              JOIN dashboard_entities d ON d.analysis=own.analysis AND d.entity=own.entity {DETAILS}              WHERE own.user_id=? AND own.value IS NOT NULL AND own.value<>'null' {ORDER}"
+        );
+        // Clusters and themes without one, whose cluster's reviewer is the user.
+        let inherited = format!(
+            "{COLUMNS} FROM reviewers r              JOIN dashboard_entities d ON d.analysis=r.analysis AND d.parent=r.entity {DETAILS}              LEFT JOIN reviewers own ON own.analysis=d.analysis AND own.entity=d.entity              WHERE r.user_id=? AND (own.value IS NULL OR own.value='null') {ORDER}"
+        );
+        struct Row {
+            analysis: String,
+            parent_order: i64,
+            entity: String,
+            parent: String,
+            label: String,
+            incidents: i64,
+            workflow: String,
+            parent_workflow: String,
+            parent_label: String,
+            parent_incidents: i64,
+        }
+        let mut rows = vec![];
+        for sql in [own, inherited] {
+            let mut result = c.query(&sql, params![user.id.clone(), limit]).await?;
+            while let Some(r) = result.next().await? {
+                let parent = r.get::<String>(2)?;
+                rows.push(Row {
+                    analysis: r.get(0)?,
+                    // SQLite's CAST turns a non-numeric parent into 0.
+                    parent_order: parent.parse().unwrap_or(0),
+                    entity: r.get(1)?,
+                    parent,
+                    label: r.get(3)?,
+                    incidents: r.get(4)?,
+                    workflow: r.get(5)?,
+                    parent_workflow: r.get(6)?,
+                    parent_label: r.get(7)?,
+                    parent_incidents: r.get(8)?,
+                });
+            }
+        }
+        rows.sort_by(|a, b| {
+            (&a.analysis, a.parent_order, &a.entity).cmp(&(&b.analysis, b.parent_order, &b.entity))
+        });
+        let start = usize::try_from(offset)?;
+        let more = rows.len() > start + 500;
+        // Workflows are read only for the rows on this page.
+        let page = rows
+            .into_iter()
+            .skip(start)
+            .take(500)
+            .map(|row| {
+                let own: Option<Workflow> = serde_json::from_str(&row.workflow)?;
+                let parent: Option<Workflow> = serde_json::from_str(&row.parent_workflow)?;
+                let workflow = own.or(parent).unwrap_or_default();
+                Ok(json!({"analysisId":row.analysis,"entity":row.entity,"parent":row.parent,"label":row.label,"incidents":row.incidents,"status":workflow.status,"parentLabel":row.parent_label,"parentIncidents":row.parent_incidents}))
+            })
+            .collect::<Result<Vec<Value>>>()?;
+        Ok(json!({"assigned":page,"nextOffset":more.then_some(offset+500)}))
     }
 }

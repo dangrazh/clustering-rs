@@ -789,3 +789,119 @@ async fn published_changes_reach_subscribers_in_sequence_with_live_ones_unnumber
     assert!(changes.try_recv().is_err());
     Ok(())
 }
+
+/// The assigned-work query as it was before it was split into two index-driven lookups.
+async fn assigned_by_full_scan(c: &Connection, user: &User, offset: i64) -> Result<Vec<Value>> {
+    let mut rows=c.query("SELECT d.analysis,d.entity,d.parent,COALESCE(e.label,d.label),d.incidents,e.workflow,p.workflow,COALESCE(p.label,pd.label),pd.incidents FROM dashboard_entities d JOIN dashboard_entities pd ON pd.analysis=d.analysis AND pd.entity=d.parent LEFT JOIN reviewers own ON own.analysis=d.analysis AND own.entity=d.entity LEFT JOIN reviewers r ON r.analysis=d.analysis AND r.entity=d.parent JOIN entities e ON e.analysis=d.analysis AND e.entity=d.entity JOIN entities p ON p.analysis=d.analysis AND p.entity=d.parent WHERE CASE WHEN own.value IS NOT NULL AND own.value<>'null' THEN own.user_id ELSE r.user_id END=? ORDER BY d.analysis,CAST(d.parent AS INTEGER),d.entity LIMIT 500 OFFSET ?",params![user.id.clone(),offset]).await?;
+    let mut assigned = vec![];
+    while let Some(r) = rows.next().await? {
+        let own: Option<Workflow> = serde_json::from_str(&r.get::<String>(5)?)?;
+        let parent: Option<Workflow> = serde_json::from_str(&r.get::<String>(6)?)?;
+        let workflow = own.or(parent).unwrap_or_default();
+        assigned.push(json!({"analysisId":r.get::<String>(0)?,"entity":r.get::<String>(1)?,"parent":r.get::<String>(2)?,"label":r.get::<String>(3)?,"incidents":r.get::<i64>(4)?,"status":workflow.status,"parentLabel":r.get::<String>(7)?,"parentIncidents":r.get::<i64>(8)?}));
+    }
+    Ok(assigned)
+}
+
+#[tokio::test]
+async fn assigned_work_matches_the_full_scan() -> Result<()> {
+    let (_dir, s, alice, bob, aid) = fixture().await?;
+    let c = s.connect().await?;
+    let workflow = serde_json::to_string(&Some(Workflow::default()))?;
+    let reviewer = |user: &User, unconfirmed: bool| {
+        json!(Reviewer {
+            user_id: Some(user.id.clone()),
+            unconfirmed,
+            ..Default::default()
+        })
+        .to_string()
+    };
+    // Larger runs for timing: ASSIGNED_WORK_ANALYSES=300 cargo test --release assigned_work
+    let count: usize = std::env::var("ASSIGNED_WORK_ANALYSES")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(4);
+    let started = std::time::Instant::now();
+    execute(&c, "BEGIN").await?;
+    for i in 0..count {
+        let key = format!("load-{i:03}");
+        c.execute("INSERT INTO analyses SELECT ?,?, ?,artifact,fingerprint,creator,archived,version,created FROM analyses WHERE id=?",params![key.clone(),key.clone(),key.clone(),aid.clone()]).await?;
+        let mut summaries = vec![];
+        // Clusters 1..=30 with 5 themes each; cluster 10 sorts after 9, not after 1.
+        for cluster in 1..=30 {
+            summaries.push(json!({"entity":cluster.to_string(),"parent":cluster.to_string(),"label":format!("Cluster {cluster}"),"incidents":100}));
+            for theme in 1..=5 {
+                summaries.push(json!({"entity":format!("{cluster}:{theme}"),"parent":cluster.to_string(),"label":format!("Theme {theme}"),"incidents":10}));
+            }
+        }
+        super::dashboard::insert_summaries(&c, &key, &summaries).await?;
+        for summary in &summaries {
+            c.execute(
+                "INSERT INTO entities(analysis,entity,workflow) VALUES(?,?,?)",
+                params![key.clone(), summary["entity"].as_str().unwrap(), workflow.clone()],
+            )
+            .await?;
+        }
+        let bob_analysis = i % (count / 4).max(1) == 0 && i / (count / 4).max(1) < 4;
+        for cluster in 1..=30 {
+            let owner = if bob_analysis && cluster == 1 { &bob } else { &alice };
+            c.execute(
+                "INSERT INTO reviewers(analysis,entity,value,user_id) VALUES(?,?,?,?)",
+                params![key.clone(), cluster.to_string(), reviewer(owner, false), owner.id.clone()],
+            )
+            .await?;
+        }
+        if bob_analysis {
+            // A theme of Alice's cluster assigned to Bob, one explicitly cleared (inherits
+            // the cluster's reviewer) and one with an unconfirmed reviewer (nobody's).
+            c.execute("INSERT INTO reviewers(analysis,entity,value,user_id) VALUES(?,'2:1',?,?)", params![key.clone(), reviewer(&bob, false), bob.id.clone()]).await?;
+            c.execute("INSERT INTO reviewers(analysis,entity,value,user_id) VALUES(?,'2:2','null',NULL)", [key.clone()]).await?;
+            c.execute("INSERT INTO reviewers(analysis,entity,value,user_id) VALUES(?,'3:1',?,NULL)", params![key.clone(), reviewer(&bob, true)]).await?;
+        }
+    }
+    execute(&c, "COMMIT").await?;
+    println!("Inserted {count} analyses in {:?}", started.elapsed());
+
+    let mut bob_items = 0;
+    let mut offset = 0;
+    loop {
+        let page = s.dashboard_assigned(&bob, offset).await?;
+        let items = page["assigned"].as_array().unwrap();
+        assert_eq!(items, &assigned_by_full_scan(&c, &bob, offset).await?);
+        bob_items += items.len();
+        match page["nextOffset"].as_i64() {
+            Some(next) => offset = next,
+            None => break,
+        }
+    }
+    // 4 analyses: cluster 1 with its 5 themes, plus theme 2:1.
+    assert_eq!(bob_items, 4 * 7);
+    for offset in [0, 500] {
+        let page = s.dashboard_assigned(&alice, offset).await?;
+        assert_eq!(page["assigned"].as_array().unwrap(), &assigned_by_full_scan(&c, &alice, offset).await?);
+        // Everything but Bob's 7 items and the unconfirmed theme, in each of Bob's 4 analyses.
+        let alice_items = i64::try_from(count * 180 - 4 * 8)?;
+        let next = (alice_items > offset + 500).then_some(offset + 500);
+        assert_eq!(page["nextOffset"], json!(next));
+    }
+    if std::env::var("ASSIGNED_WORK_ANALYSES").is_err() {
+        return Ok(());
+    }
+
+    let runs = 3;
+    let started = std::time::Instant::now();
+    for _ in 0..runs {
+        assigned_by_full_scan(&c, &bob, 0).await?;
+    }
+    let before = started.elapsed() / runs;
+    let started = std::time::Instant::now();
+    for _ in 0..runs {
+        s.dashboard_assigned(&bob, 0).await?;
+    }
+    let after = started.elapsed() / runs;
+    println!(
+        "Assigned work for 28 of {} clusters and themes: full scan {before:?}, by reviewer {after:?}",
+        count * 180
+    );
+    Ok(())
+}

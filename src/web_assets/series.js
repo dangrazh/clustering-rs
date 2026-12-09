@@ -141,7 +141,7 @@ export function initializeSeries(openAnalysis){
   async function addPeriod(replace){
     const base=current.revision,sid=current.id;
     const memberships=await api("/api/series/memberships"),membership=new Map(memberships.map(m=>[m.analysis,m]));
-    let analyses=[],offset=0;do{const page=await api(`/api/dashboard/data?offset=${offset}`);analyses.push(...page.analyses);offset=page.nextOffset;}while(offset!=null);
+    let analyses=[],offset=0;do{const page=await api(`/api/dashboard/analyses?offset=${offset}`);analyses.push(...page.analyses);offset=page.nextOffset;}while(offset!=null);
     analyses=[...new Map(analyses.map(a=>[a.id,a])).values()].sort((a,b)=>a.name.localeCompare(b.name));
     if(!analyses.length)return modal("Save an analysis first",body=>{body.append(el("p","This series is ready, but there are no centrally saved analyses to add yet."),el("p","Go to Source to open a CSV/XLSX file and run clustering, or use Load Session for an existing .icas file. Then click Save centrally in the top bar. Return to this series and choose Add saved analysis."),editButton("Go to Source to prepare or import",()=>prepareAnalysis(body)),button("How to create a series",showSeriesGuide));return()=>true;},{confirmLabel:"Back to series",cancel:false});
     const action=await modal(replace?"Replace period analysis":"Add saved analysis",body=>{

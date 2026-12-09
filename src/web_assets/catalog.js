@@ -105,7 +105,7 @@ export function initializeCatalog(openAnalysis){
       }
     });
   }
-  async function fetchAnalyses(){let all=[],offset=0;do{const page=await json(`/api/dashboard/data?offset=${offset}`);all.push(...page.analyses);offset=page.nextOffset;}while(offset!=null);return[...new Map(all.map(a=>[a.id,a])).values()];}
+  async function fetchAnalyses(){let all=[],offset=0;do{const page=await json(`/api/dashboard/analyses?offset=${offset}`);all.push(...page.analyses);offset=page.nextOffset;}while(offset!=null);return[...new Map(all.map(a=>[a.id,a])).values()];}
   async function refresh(){
     if(!isVisible())return;if(busy){again=true;return;}busy=true;
     try{do{again=false;await Promise.all([
