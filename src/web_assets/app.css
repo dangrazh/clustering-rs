@@ -864,10 +864,10 @@ body.is-resizing .column-resizer::after {
 }
 
 .pivot-fields-panel {
+  align-self: start;
   min-width: 0;
   border: 1px solid var(--line);
   background: var(--panel);
-  overflow: auto;
 }
 
 .pivot-fields-panel h3,
@@ -880,10 +880,13 @@ body.is-resizing .column-resizer::after {
   font-size: var(--text-sm);
 }
 
+/* Its max-height is set from the window height (sizePivotFields), so it scrolls on its own. */
 .pivot-fields {
   display: grid;
+  align-content: start;
   gap: 6px;
   padding: 8px;
+  overflow-y: auto;
 }
 
 .pivot-field,
@@ -965,6 +968,20 @@ body.is-resizing .column-resizer::after {
   white-space: nowrap;
 }
 
+.pivot-field.dragging,
+.pivot-chip.dragging {
+  opacity: 0.55;
+}
+
+/* Where a dragged field will be inserted. */
+.pivot-chip.drop-before {
+  box-shadow: -4px 0 0 -1px var(--accent);
+}
+
+.pivot-chip.drop-after {
+  box-shadow: 4px 0 0 -1px var(--accent);
+}
+
 .pivot-remove {
   min-width: 24px;
   min-height: 24px;
@@ -982,6 +999,26 @@ body.is-resizing .column-resizer::after {
 
 .pivot-table .numeric {
   text-align: right;
+}
+
+/* Header cells hold the sort and filter controls and the filter menu, as in Results. */
+.pivot-table th {
+  padding: 6px 8px;
+  vertical-align: top;
+  overflow: visible;
+}
+
+.pivot-table th.filter-open {
+  z-index: 10;
+}
+
+.pivot-table th.numeric .column-head {
+  text-align: right;
+}
+
+.pivot-no-rows {
+  color: var(--muted);
+  font-style: italic;
 }
 
 .pivot-table .pivot-link {

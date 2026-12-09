@@ -101,9 +101,14 @@ export function bindResultsEvents() {
 
   document.querySelector('[data-step="pivot"]').addEventListener("click", () => renderPivot());
   bindPivotDropZones();
+  window.addEventListener("resize", sizePivotFields);
 
   document.addEventListener("click", (event) => {
     if (!event.target.closest(".pivot-context-menu")) hidePivotContextMenu();
+    if (state.pivotOpenFilter != null && !event.target.closest(".pivot-filter-menu, .pivot-filter-button")) {
+      state.pivotOpenFilter = null;
+      renderPivotView();
+    }
     if (state.detailOpenFilterColumn == null || event.target.closest(".column-filter-menu, .column-filter-button")) return;
     state.detailOpenFilterColumn = null;
     renderDetailRows();
@@ -159,6 +164,10 @@ function initializeResult(run, jobId, metadata) {
   state.pivotRows = [];
   state.pivotColumns = [];
   state.currentPivotRows = [];
+  state.currentPivot = null;
+  state.pivotFilters = {};
+  state.pivotSort = null;
+  state.pivotOpenFilter = null;
   state.selectedPivotRowIndices = null;
   state.selectedPivotRowLabel = "";
   restoreView(state, metadata.view);
@@ -647,6 +656,15 @@ function renderPivot() {
   renderPivotBuckets(run.source.headers);
   renderPivotTable();
   bindPivotDrag();
+  sizePivotFields();
+}
+
+// The field list ends at the bottom of the window and scrolls on its own.
+function sizePivotFields() {
+  const list = document.getElementById("pivotFields");
+  if (!list?.offsetParent) return;
+  const top = list.getBoundingClientRect().top + window.scrollY;
+  list.style.maxHeight = `${Math.max(200, window.innerHeight - top - 16)}px`;
 }
 
 function syncPivotState(columnCount) {
@@ -657,7 +675,9 @@ function syncPivotState(columnCount) {
 
 function renderPivotFields(headers) {
   const usedColumns = new Set([...state.pivotRows, ...state.pivotColumns]);
-  document.getElementById("pivotFields").innerHTML = headers
+  const list = document.getElementById("pivotFields");
+  const scroll = list.scrollTop;
+  list.innerHTML = headers
     .map(
       (header, column) =>
         `<button class="pivot-field${usedColumns.has(column) ? " used" : ""}" type="button" draggable="true" data-column="${column}" title="${escapeHtml(
@@ -665,6 +685,7 @@ function renderPivotFields(headers) {
         )}">${escapeHtml(header)}</button>`
     )
     .join("");
+  list.scrollTop = scroll;
 }
 
 function renderPivotBuckets(headers) {
@@ -695,6 +716,7 @@ async function renderPivotTable() {
   document.getElementById("pivotStatus").textContent = `${rowIndices.length} records summarized`;
   const target = document.getElementById("pivotTable");
   if (!state.pivotRows.length && !state.pivotColumns.length) {
+    state.currentPivot = null;
     target.innerHTML = `<div class="pivot-placeholder">Drag fields to Rows or Columns.</div>`;
     return;
   }
@@ -708,30 +730,258 @@ async function renderPivotTable() {
   try {
     const pivot = await fetchPivot(state.jobId, rowIndices, state.pivotRows, state.pivotColumns,p=>latest=p,pivotController.signal);
     if (requestId !== state.pivotRequestId) return;
-    document.getElementById("pivotStatus").textContent = `${pivot.recordCount} records summarized`;
-    renderPivotResponse(target, pivot);
+    state.currentPivot = pivot;
+    prunePivotFilters(pivot);
+    renderPivotView();
   } catch (error) {
     if (requestId !== state.pivotRequestId) return;
     target.innerHTML = `<div class="pivot-placeholder">Pivot failed: ${escapeHtml(error.message)}</div>`;
   } finally {clearInterval(progressTimer);}
 }
 
-function renderPivotResponse(target, pivot) {
-  const numericColumns = new Set(pivot.numericColumns || []);
-  state.currentPivotRows = pivot.rows || [];
-  target.innerHTML = `<table><thead><tr>${pivot.headers
-    .map((header, column) => `<th class="${numericColumns.has(column) ? "numeric" : ""}">${escapeHtml(header)}</th>`)
-    .join("")}</tr></thead><tbody>${pivot.rows
-    .map(
-      (row, rowIndex) =>
-        `<tr class="pivot-data-row${row.total ? " pivot-total-row" : ""}" data-pivot-row="${rowIndex}" tabindex="0">${row.cells
-          .map(
-            (cell, column) => renderPivotCell(cell, column, numericColumns.has(column))
-          )
-          .join("")}</tr>`
-    )
-    .join("")}</tbody></table>`;
-  bindPivotRowSelection(target, pivot);
+// Pivot filters and sorting work on the finished pivot, the way the Results table's do.
+// A column is known by its role and header, so its filter survives a recalculation that
+// keeps the column (another Results filter, another field added).
+function pivotColumnKeys(pivot) {
+  const numeric = new Set(pivot.numericColumns || []);
+  return pivot.headers.map((header, column) => `${numeric.has(column) ? "value" : "label"}:${header}`);
+}
+
+function pivotLabelCount(pivot) {
+  return Math.min(pivot.headers.length, ...(pivot.numericColumns || []));
+}
+
+function prunePivotFilters(pivot) {
+  const keys = new Set(pivotColumnKeys(pivot));
+  for (const key of Object.keys(state.pivotFilters)) if (!keys.has(key)) delete state.pivotFilters[key];
+  if (state.pivotSort && !keys.has(state.pivotSort.key)) state.pivotSort = null;
+  if (!keys.has(state.pivotOpenFilter)) state.pivotOpenFilter = null;
+}
+
+function comparePivotValues(left, right, numeric) {
+  return numeric ? Number(left) - Number(right) : compareDetailValues(left, right);
+}
+
+// Rows passing every filter (but `except`'s), with each row's full value per column.
+function filteredPivotRows(pivot, except = null) {
+  const keys = pivotColumnKeys(pivot);
+  const labelCount = pivotLabelCount(pivot);
+  const filters = keys.map((key) => (key === except ? null : activeFilterValues(state.pivotFilters[key])));
+  return pivot.rows
+    .filter((row) => !row.total)
+    .map((row) => ({ row, values: row.cells.map((cell, column) => (column < labelCount ? row.labels?.[column] ?? cell : cell)) }))
+    .filter(({ values }) => filters.every((selected, column) => !selected || selected.has(values[column])));
+}
+
+// The rows on screen: filtered, sorted, labels repeated from the row above left blank,
+// and a total of the rows shown.
+export function pivotView(pivot) {
+  const keys = pivotColumnKeys(pivot);
+  const labelCount = pivotLabelCount(pivot);
+  const numeric = new Set(pivot.numericColumns || []);
+  let visible = filteredPivotRows(pivot);
+  const sortColumn = keys.indexOf(state.pivotSort?.key);
+  if (sortColumn >= 0) {
+    const direction = state.pivotSort.direction === "desc" ? -1 : 1;
+    visible = [...visible].sort(
+      (a, b) => direction * comparePivotValues(a.values[sortColumn], b.values[sortColumn], numeric.has(sortColumn))
+    );
+  }
+  const rows = visible.map(({ row, values }, index) => {
+    const previous = visible[index - 1]?.values;
+    const repeats = (column) => previous && values.slice(0, column + 1).every((value, i) => value === previous[i]);
+    return { ...row, cells: values.map((value, column) => (column < labelCount && repeats(column) ? "" : value)) };
+  });
+  const total = pivot.rows.find((row) => row.total);
+  const filtered = keys.some((key) => isDetailFilterActive(state.pivotFilters[key]));
+  if (total && !filtered) rows.push(total);
+  if (total && filtered) {
+    rows.push({
+      ...total,
+      cells: total.cells.map((cell, column) =>
+        numeric.has(column) ? String(visible.reduce((sum, { values }) => sum + Number(values[column] || 0), 0)) : cell
+      ),
+      rowIndices: visible.flatMap(({ row }) => row.rowIndices),
+      filteredTotal: true,
+    });
+  }
+  const all = pivot.rows.filter((row) => !row.total).length;
+  return { pivot: { ...pivot, rows }, shown: visible.length, all, filtered };
+}
+
+function renderPivotView() {
+  const pivot = state.currentPivot;
+  const target = document.getElementById("pivotTable");
+  if (!pivot || !target) return;
+  const view = pivotView(pivot);
+  const keys = pivotColumnKeys(pivot);
+  const numeric = new Set(pivot.numericColumns || []);
+  state.currentPivotRows = view.pivot.rows;
+  document.getElementById("pivotStatus").textContent =
+    `${pivot.recordCount} records summarized` + (view.filtered ? ` · ${view.shown} of ${view.all} pivot rows shown` : "");
+  // Keep the scroll positions of the table and of an open filter list across the redraw.
+  const scroll = [target.scrollLeft, target.scrollTop];
+  const optionsScroll = target.querySelector(".pivot-filter-menu .column-filter-options")?.scrollTop;
+  const head = pivot.headers
+    .map((header, column) => {
+      const key = keys[column];
+      const filter = state.pivotFilters[key];
+      const open = state.pivotOpenFilter === key;
+      const sorted = state.pivotSort?.key === key;
+      const sortLabel = !sorted ? "▴▾" : state.pivotSort.direction === "desc" ? "▾" : "▴";
+      return `<th class="pivot-th${numeric.has(column) ? " numeric" : ""}${open ? " filter-open" : ""}">
+        <div class="column-head">
+          <span class="column-title" title="${escapeHtml(header)}">${escapeHtml(header)}</span>
+          <button class="column-sort pivot-sort${sorted ? " active" : ""}" type="button" data-pivot-column="${column}" title="Sort by ${escapeHtml(header)}">${sortLabel}</button>
+          <button class="column-filter-button pivot-filter-button${isDetailFilterActive(filter) ? " active" : ""}" type="button" data-pivot-column="${column}" title="Filter ${escapeHtml(
+        header
+      )}" aria-haspopup="true" aria-expanded="${open}">${escapeHtml(detailFilterSummary(filter))}</button>
+        </div>
+        ${open ? renderPivotFilterMenu(pivot, column, header) : ""}
+      </th>`;
+    })
+    .join("");
+  const body = view.pivot.rows.length
+    ? view.pivot.rows
+        .map(
+          (row, rowIndex) =>
+            `<tr class="pivot-data-row${row.total ? " pivot-total-row" : ""}" data-pivot-row="${rowIndex}" tabindex="0">${row.cells
+              .map((cell, column) => renderPivotCell(cell, column, numeric.has(column)))
+              .join("")}</tr>`
+        )
+        .join("")
+    : "";
+  const none = view.shown ? "" : `<tr><td class="pivot-no-rows" colspan="${pivot.headers.length}">No pivot rows match the filters.</td></tr>`;
+  target.innerHTML = `<table><thead><tr>${head}</tr></thead><tbody>${none}${body}</tbody></table>`;
+  [target.scrollLeft, target.scrollTop] = scroll;
+  const options = target.querySelector(".pivot-filter-menu .column-filter-options");
+  if (options && optionsScroll != null) options.scrollTop = optionsScroll;
+  bindPivotRowSelection(target, view.pivot);
+  bindPivotColumnControls(target, pivot);
+}
+
+function pivotFilterValues(pivot, column) {
+  const key = pivotColumnKeys(pivot)[column];
+  const numeric = (pivot.numericColumns || []).includes(column);
+  const values = new Set(filteredPivotRows(pivot, key).map(({ values }) => detailCellValue(values[column])));
+  return [...values].sort((a, b) => comparePivotValues(a, b, numeric));
+}
+
+function renderPivotFilterMenu(pivot, column, header) {
+  const filter = pivotFilter(pivotColumnKeys(pivot)[column]);
+  const queryText = filter.query.trim().toLocaleLowerCase();
+  const values = pivotFilterValues(pivot, column);
+  const visibleValues = queryText ? values.filter((value) => detailFilterLabel(value).toLocaleLowerCase().includes(queryText)) : values;
+  const selected = activeFilterValues(filter);
+  const allVisibleSelected = visibleValues.length > 0 && visibleValues.every((value) => !selected || selected.has(value));
+  return `<div class="column-filter-menu pivot-filter-menu" role="dialog" aria-label="Filter ${escapeHtml(header)}">
+    <input class="column-filter-search pivot-filter-search" data-pivot-column="${column}" type="search" value="${escapeHtml(
+    filter.query
+  )}" placeholder="Search values" aria-label="Search ${escapeHtml(header)} values" />
+    <div class="column-filter-actions">
+      <button class="pivot-filter-clear" type="button" data-pivot-column="${column}" ${isDetailFilterActive(filter) ? "" : "disabled"}>Clear</button>
+    </div>
+    <div class="column-filter-options">
+      <label class="column-filter-option column-filter-select-all" title="${allVisibleSelected ? "Deselect all visible values" : "Select all visible values"}">
+        <input class="pivot-filter-visible" type="checkbox" data-pivot-column="${column}" ${visibleValues.length ? "" : "disabled"} ${
+    allVisibleSelected ? "checked" : ""
+  } />
+        <span>Select All</span>
+      </label>
+      ${
+        visibleValues.length
+          ? visibleValues
+              .map(
+                (value) => `<label class="column-filter-option" title="${escapeHtml(detailFilterLabel(value))}">
+                  <input class="pivot-filter-value" type="checkbox" data-pivot-column="${column}" value="${escapeHtml(value)}" ${
+                  !selected || selected.has(value) ? "checked" : ""
+                } />
+                  <span>${escapeHtml(detailFilterLabel(value))}</span>
+                </label>`
+              )
+              .join("")
+          : `<div class="column-filter-empty">No matching values</div>`
+      }
+    </div>
+  </div>`;
+}
+
+function pivotFilter(key) {
+  return (state.pivotFilters[key] ||= { selected: null, query: "", searchDeselected: false });
+}
+
+// Same behaviour as the Results filters: sort cycles ascending, descending, off; typing a
+// search first clears the selection; Select All acts on the values matching the search.
+function bindPivotColumnControls(target, pivot) {
+  const keys = pivotColumnKeys(pivot);
+  const column = (element) => Number(element.dataset.pivotColumn);
+  const redraw = (focus) => {
+    renderPivotView();
+    if (focus === "search") {
+      const input = target.querySelector(".pivot-filter-search");
+      input?.focus();
+      input?.setSelectionRange(input.value.length, input.value.length);
+    }
+  };
+  target.querySelectorAll(".pivot-sort").forEach((button) =>
+    button.addEventListener("click", (event) => {
+      event.stopPropagation();
+      const key = keys[column(button)];
+      const current = state.pivotSort?.key === key ? state.pivotSort.direction : null;
+      state.pivotSort = current === null ? { key, direction: "asc" } : current === "asc" ? { key, direction: "desc" } : null;
+      redraw();
+    })
+  );
+  target.querySelectorAll(".pivot-filter-button").forEach((button) =>
+    button.addEventListener("click", (event) => {
+      event.stopPropagation();
+      const key = keys[column(button)];
+      state.pivotOpenFilter = state.pivotOpenFilter === key ? null : key;
+      redraw(state.pivotOpenFilter ? "search" : null);
+    })
+  );
+  target.querySelectorAll(".pivot-filter-menu").forEach((menu) => menu.addEventListener("click", (event) => event.stopPropagation()));
+  target.querySelectorAll(".pivot-filter-search").forEach((input) =>
+    input.addEventListener("input", () => {
+      const filter = pivotFilter(keys[column(input)]);
+      if (input.value && !filter.query && !filter.searchDeselected) {
+        filter.selected = [];
+        filter.searchDeselected = true;
+      }
+      if (!input.value) filter.searchDeselected = false;
+      filter.query = input.value;
+      redraw("search");
+    })
+  );
+  target.querySelectorAll(".pivot-filter-value").forEach((checkbox) =>
+    checkbox.addEventListener("change", () => {
+      const filter = pivotFilter(keys[column(checkbox)]);
+      const values = activeFilterValues(filter) || new Set(pivotFilterValues(pivot, column(checkbox)));
+      if (checkbox.checked) values.add(checkbox.value);
+      else values.delete(checkbox.value);
+      filter.selected = [...values];
+      redraw();
+    })
+  );
+  target.querySelectorAll(".pivot-filter-visible").forEach((checkbox) =>
+    checkbox.addEventListener("change", () => {
+      const filter = pivotFilter(keys[column(checkbox)]);
+      const queryText = filter.query.trim().toLocaleLowerCase();
+      const all = pivotFilterValues(pivot, column(checkbox));
+      const visible = all.filter((value) => !queryText || detailFilterLabel(value).toLocaleLowerCase().includes(queryText));
+      const values = activeFilterValues(filter) || new Set(all);
+      const allSelected = visible.length > 0 && visible.every((value) => values.has(value));
+      visible.forEach((value) => (allSelected ? values.delete(value) : values.add(value)));
+      filter.selected = [...values];
+      redraw();
+    })
+  );
+  target.querySelectorAll(".pivot-filter-clear").forEach((button) =>
+    button.addEventListener("click", () => {
+      delete state.pivotFilters[keys[column(button)]];
+      redraw("search");
+    })
+  );
 }
 
 // Counts open their records in Results with a single click, like the links in the Results table.
@@ -800,6 +1050,12 @@ export function pivotCellFilters(
 function applyPivotCellFilters(pivot, rowIndex, tableColumn) {
   const filters = pivotCellFilters(pivot, rowIndex, tableColumn);
   syncDetailColumnState(state.analysis.source.headers.length);
+  // The total of a filtered pivot counts only the rows shown, which no column filter can express.
+  const row = pivot.rows[rowIndex];
+  if (row?.filteredTotal) {
+    state.detailDrilldownRowIndices = [...row.rowIndices];
+    state.detailDrilldownLabel = "filtered pivot total";
+  }
   filters.forEach(({ column, selected }) => {
     (state.dateFilterModes||=[])[column]="exact";
     state.detailColumnFilters[column] = {
@@ -826,7 +1082,7 @@ function selectPivotRow(row) {
 
 function pivotRowLabel(row) {
   if (!row) return "selected pivot row";
-  if (row.total) return "pivot total";
+  if (row.total) return row.filteredTotal ? "filtered pivot total" : "pivot total";
   const label = row.cells.filter((cell) => String(cell || "").trim()).slice(0, 3).join(" / ");
   return label || "selected pivot row";
 }
@@ -862,6 +1118,9 @@ function clearDetailDrilldown() {
   renderDetailRows();
 }
 
+// The field or chip being dragged; dataTransfer cannot be read during dragover.
+let draggedPivotField = null;
+
 // Fields, chips and remove buttons are recreated on every render, so they are bound each time.
 function bindPivotDrag() {
   document.querySelectorAll(".pivot-field, .pivot-chip").forEach((item) => {
@@ -870,14 +1129,47 @@ function bindPivotDrag() {
         event.preventDefault();
         return;
       }
+      draggedPivotField = Number(item.dataset.column);
       event.dataTransfer.effectAllowed = "move";
       event.dataTransfer.setData("text/plain", item.dataset.column);
+      item.classList.add("dragging");
+    });
+    item.addEventListener("dragend", () => {
+      draggedPivotField = null;
+      item.classList.remove("dragging");
+      clearPivotDropMarkers();
     });
   });
 
   document.querySelectorAll(".pivot-remove").forEach((button) => {
     button.addEventListener("click", () => removePivotField(Number(button.dataset.column), button.dataset.area));
   });
+}
+
+// Where a drop lands among a zone's chips: before the first chip that is below the pointer's
+// line, or on its line and right of the pointer. Chips wrap, so lines are checked first.
+function pivotDropIndex(zone, event) {
+  const chips = [...zone.querySelectorAll(".pivot-chip")];
+  const index = chips.findIndex((chip) => {
+    const bounds = chip.getBoundingClientRect();
+    return event.clientY < bounds.top || (event.clientY <= bounds.bottom && event.clientX < bounds.left + bounds.width / 2);
+  });
+  return index < 0 ? chips.length : index;
+}
+
+function showPivotDropMarker(zone, index) {
+  clearPivotDropMarkers();
+  zone.classList.add("drag-over");
+  const chips = zone.querySelectorAll(".pivot-chip");
+  if (index < chips.length) chips[index].classList.add("drop-before");
+  else chips[chips.length - 1]?.classList.add("drop-after");
+}
+
+function clearPivotDropMarkers() {
+  document.querySelectorAll(".pivot-drop-zone.drag-over").forEach((zone) => zone.classList.remove("drag-over"));
+  document
+    .querySelectorAll(".pivot-chip.drop-before, .pivot-chip.drop-after")
+    .forEach((chip) => chip.classList.remove("drop-before", "drop-after"));
 }
 
 // The Rows and Columns drop zones are static page elements: bind them once, at start-up.
@@ -887,25 +1179,35 @@ function bindPivotDropZones() {
     zone.addEventListener("dragover", (event) => {
       event.preventDefault();
       event.dataTransfer.dropEffect = "move";
-      zone.classList.add("drag-over");
+      showPivotDropMarker(zone, pivotDropIndex(zone, event));
     });
-    zone.addEventListener("dragleave", () => zone.classList.remove("drag-over"));
+    zone.addEventListener("dragleave", (event) => {
+      if (!zone.contains(event.relatedTarget)) clearPivotDropMarkers();
+    });
     zone.addEventListener("drop", (event) => {
       event.preventDefault();
-      zone.classList.remove("drag-over");
-      const column = Number(event.dataTransfer.getData("text/plain"));
-      movePivotField(column, zone.dataset.pivotArea);
+      const index = pivotDropIndex(zone, event);
+      const column = draggedPivotField ?? Number(event.dataTransfer.getData("text/plain"));
+      draggedPivotField = null;
+      clearPivotDropMarkers();
+      movePivotField(column, zone.dataset.pivotArea, index);
     });
   });
 }
 
-function movePivotField(column, area) {
-  if (!Number.isInteger(column)) return;
+// Puts a field at `index` of Rows or Columns (the end when omitted), taking it out of
+// wherever it was; `index` counts the chips as they were shown while dragging.
+export function movePivotField(column, area, index) {
+  if (!Number.isInteger(column) || !["rows", "columns"].includes(area)) return;
+  const key = area === "rows" ? "pivotRows" : "pivotColumns";
+  const before = JSON.stringify([state.pivotRows, state.pivotColumns]);
+  const current = state[key].indexOf(column);
+  let at = Number.isInteger(index) ? index : state[key].length;
+  if (current >= 0 && current < at) at -= 1;
   state.pivotRows = state.pivotRows.filter((item) => item !== column);
   state.pivotColumns = state.pivotColumns.filter((item) => item !== column);
-  if (area === "rows") state.pivotRows.push(column);
-  if (area === "columns") state.pivotColumns.push(column);
-  renderPivot();
+  state[key].splice(Math.min(Math.max(at, 0), state[key].length), 0, column);
+  if (JSON.stringify([state.pivotRows, state.pivotColumns]) !== before) renderPivot();
 }
 
 function removePivotField(column, area) {

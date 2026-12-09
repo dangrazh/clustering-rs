@@ -196,6 +196,9 @@ struct PivotResponse {
 #[serde(rename_all = "camelCase")]
 struct PivotResponseRow {
     cells: Vec<String>,
+    /// The row's label for every label column, also where `cells` leaves a label blank
+    /// because it repeats the row above. Empty for the total row.
+    labels: Vec<String>,
     total: bool,
     row_indices: Vec<usize>,
     row_filter_values: Vec<Vec<String>>,
@@ -1238,6 +1241,7 @@ impl PivotAccumulator {
                 progress("Building pivot rows", index, row_keys.len());
             }
             let mut cells = display_row_key(row_key, previous_row_key, row_columns.is_empty());
+            let labels = display_row_key(row_key, None, row_columns.is_empty());
             for column_key in &column_keys {
                 cells.push(
                     self.counts
@@ -1258,6 +1262,7 @@ impl PivotAccumulator {
             }
             rows.push(PivotResponseRow {
                 cells,
+                labels,
                 total: false,
                 row_indices: self.row_members.get(row_key).cloned().unwrap_or_default(),
                 row_filter_values: if row_columns.is_empty() {
@@ -1288,6 +1293,7 @@ impl PivotAccumulator {
             }
             rows.push(PivotResponseRow {
                 cells: total_cells,
+                labels: Vec::new(),
                 total: true,
                 row_indices: self.all_members.clone(),
                 row_filter_values: Vec::new(),
@@ -1675,6 +1681,22 @@ mod tests {
             response.column_filter_values,
             vec![vec![vec!["Zurich".to_owned()]]]
         );
+    }
+
+    #[test]
+    fn pivot_rows_carry_labels_that_repeat_the_row_above() {
+        let mut pivot = PivotAccumulator::default();
+        for (index, city) in ["Bern", "Zurich"].into_iter().enumerate() {
+            let key = vec!["Open".to_owned(), city.to_owned()];
+            pivot.add(index, key.clone(), vec!["Count".to_owned()], key, vec![]);
+        }
+
+        let headers = ["Status".to_owned(), "City".to_owned()];
+        let response = pivot.into_response(2, &headers, &[0, 1], &[]);
+
+        assert_eq!(response.rows[1].cells[..2], ["", "Zurich"]);
+        assert_eq!(response.rows[1].labels, ["Open", "Zurich"]);
+        assert!(response.rows[2].total && response.rows[2].labels.is_empty());
     }
 }
 

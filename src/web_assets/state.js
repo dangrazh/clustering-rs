@@ -33,6 +33,12 @@ export const state = {
   pivotColumns: [],
   pivotRequestId: 0,
   currentPivotRows: [],
+  // The last pivot from the server, and the filters and sort shown on it, keyed by column
+  // (see pivotColumnKeys in results.js). They stay while the analysis is open.
+  currentPivot: null,
+  pivotFilters: {},
+  pivotSort: null,
+  pivotOpenFilter: null,
   selectedPivotRowIndices: null,
   selectedPivotRowLabel: "",
   // What the server has told this view about its rows; see results.js.
