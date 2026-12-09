@@ -21,8 +21,16 @@ export function initializeCatalog(openAnalysis){
   const analyses=listPanel("catalogAnalyses","Analyses"),jobs=listPanel("catalogJobs","Jobs");grid.append(analyses.panel,jobs.panel);
   const filter={search:"",archived:false},jobFilter={all:true};let data=null,jobData=null,limit=200,busy=false,again=false;
   // A list is rebuilt only when its data changed, and never under an open Actions menu.
-  let shownAnalyses="",shownJobs="",expiryTimer=null;const analysesGuard=menuGuard(analyses.list);
-  function updateAnalyses(value){const text=JSON.stringify(value);if(text===shownAnalyses)return;data=value;shownAnalyses=text;analysesGuard.run(renderAnalyses);}
+  // After an action of your own the menu is closed, but closing the dialog puts the focus
+  // back on it, which the guard cannot tell from an open menu: those refreshes redraw at once.
+  // Only a fetch that starts after the action can show its result, so the redraw waits for it.
+  let shownAnalyses="",shownJobs="",expiryTimer=null,fetches=0,forceFrom=0;const analysesGuard=menuGuard(analyses.list);
+  function updateAnalyses(value,run){
+    const force=forceFrom>0&&run>=forceFrom;if(force)forceFrom=0;
+    const text=JSON.stringify(value);if(text===shownAnalyses&&!force)return;data=value;shownAnalyses=text;
+    if(force){analysesGuard.cancel();renderAnalyses();}else analysesGuard.run(renderAnalyses);
+  }
+  function refreshAfterAction(){forceFrom=fetches+1;return refresh();}
   function updateJobs(value){
     // Retained jobs leave the list when they expire, which no change event announces.
     clearTimeout(expiryTimer);const expiry=Math.min(...value.map(j=>j.expires||Infinity));
@@ -32,11 +40,11 @@ export function initializeCatalog(openAnalysis){
   analyses.controls.append(searchInput("Search analyses","",value=>{filter.search=value;renderAnalyses();}),checkbox("Show archived",false,value=>{filter.archived=value;renderAnalyses();}));
   const isVisible=()=>document.getElementById("catalog").classList.contains("active")&&!document.hidden;
   function command(a,type,extra={}){return json(`/api/analyses/${a.id}/commands`,post({commandId:crypto.randomUUID(),target:"",expected:a.version,action:{type,...extra}}));}
-  async function rename(a){const name=await askDialog("Rename analysis","Choose a unique analysis name.",{value:a.name,confirmLabel:"Rename"});if(!name||name===a.name)return;await command(a,"renameAnalysis",{name});await refresh();}
+  async function rename(a){const name=await askDialog("Rename analysis","Choose a unique analysis name.",{value:a.name,confirmLabel:"Rename"});if(!name||name===a.name)return;await command(a,"renameAnalysis",{name});await refreshAfterAction();}
   async function archive(a){
     if(a.archived)await command(a,"restore");
     else{if(!await askDialog("Archive analysis",`Archive “${a.name}”? Everyone reviewing it will be notified and editing stops until it is restored.`,{confirmLabel:"Archive"}))return;await command(a,"archive");}
-    await refresh();
+    await refreshAfterAction();
   }
   async function remove(a){
     const confirmed=await askDialog("Permanently delete analysis",`Permanently delete “${a.name}”? Its clusters, review statuses, assignments, comments, history and everyone's saved views are removed. This cannot be undone.`,{value:"",label:`Type the analysis name to confirm`,confirmLabel:"Permanently delete"});
@@ -44,7 +52,7 @@ export function initializeCatalog(openAnalysis){
     if(confirmed.trim()!==a.name.trim())return noticeDialog("The name did not match. Nothing was deleted.");
     await json(`/api/analyses/${a.id}/delete`,post({commandId:crypto.randomUUID(),expected:a.version}));
     if(state.analysisId===a.id)closeDeletedAnalysis(a.name,{quiet:true});
-    await refresh();
+    await refreshAfterAction();
   }
   async function regenerate(a){
     if(!await askDialog("Regenerate titles",`Write new cluster and theme titles for “${a.name}” with the current title rules? Clusters, review statuses, assignments and comments stay as they are, and titles people renamed are kept. Everyone sees the new titles.`,{confirmLabel:"Regenerate titles"}))return;
@@ -52,7 +60,7 @@ export function initializeCatalog(openAnalysis){
     let result;
     try{result=await json(`/api/analyses/${a.id}/regenerate-titles`,post({commandId:crypto.randomUUID(),expected:a.version}));}
     finally{hideOverlay();}
-    await refresh();
+    await refreshAfterAction();
     await noticeDialog(result.changed?`${result.changed.toLocaleString()} cluster and theme titles were updated.`:"The titles are already up to date. Nothing was changed.");
   }
   function renderAnalyses(){
@@ -74,10 +82,11 @@ export function initializeCatalog(openAnalysis){
           ["archive",a.archived?"Restore":"Archive…",readOnly(),"",()=>archive(a)],
           ["delete","Delete permanently…",!deletable,ownerOnly,()=>remove(a)],
         ];
-        const menu=node("select",null,"dashboard-action-menu");menu.setAttribute("aria-label",`Actions for ${a.name}`);menu.disabled=readOnly();
+        const menu=node("select",null,"dashboard-action-menu");menu.setAttribute("aria-label",`Actions for ${a.name}`);menu.dataset.key=`actions:${a.id}`;menu.disabled=readOnly();
         menu.append(new Option("Actions…",""));
         for(const [value,text,disabled,reason] of choices){const option=new Option(text+reason,value);option.disabled=disabled;menu.append(option);}
-        menu.onchange=()=>{const choice=choices.find(c=>c[0]===menu.value);menu.value="";if(choice)Promise.resolve().then(choice[4]).catch(e=>noticeDialog(e.message));};
+        // A failed action (e.g. an outdated version) reloads the list too, to show the current state.
+        menu.onchange=()=>{const choice=choices.find(c=>c[0]===menu.value);menu.value="";if(choice)Promise.resolve().then(choice[4]).catch(e=>{refreshAfterAction();return noticeDialog(e.message);});};
         actions.append(menu);
         row.append(openButton(a.name,`analysis:${a.id}`,()=>openAnalysis(a.id)),cell(a.owner.name),dateCell(new Date(a.created*1000)),cell(a.archived?"Archived":"Active"),actions);list.append(row);
       }
@@ -109,7 +118,7 @@ export function initializeCatalog(openAnalysis){
   async function refresh(){
     if(!isVisible())return;if(busy){again=true;return;}busy=true;
     try{do{again=false;await Promise.all([
-      fetchAnalyses().then(value=>{analyses.error.textContent="";updateAnalyses(value);}).catch(e=>{analyses.error.textContent=`Unable to refresh: ${e.message}`;}),
+      (run=>fetchAnalyses().then(value=>{analyses.error.textContent="";updateAnalyses(value,run);}))(++fetches).catch(e=>{analyses.error.textContent=`Unable to refresh: ${e.message}`;}),
       json(`/api/jobs${admin()&&jobFilter.all?"?scope=all":""}`).then(value=>{jobs.error.textContent="";updateJobs(value);}).catch(e=>{jobs.error.textContent=`Unable to refresh: ${e.message}`;}),
     ]);}while(again);}finally{busy=false;}
   }
