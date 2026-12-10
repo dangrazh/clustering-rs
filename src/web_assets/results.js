@@ -216,7 +216,10 @@ function drawClusterList() {
   const list = document.getElementById("clusterList");
   const visibleRows = treeVisibleRows();
   list.innerHTML = "";
-  addClusterButton(list, visibleRows ? `All incidents (${visibleRows.size})` : "All incidents", { type: "all" });
+  const allRow = document.createElement("div");
+  allRow.className = "tree-row all-row";
+  addTreeEntry(allRow, "All incidents", visibleRows ? visibleRows.size : state.analysis.processed_row_indices.length, { type: "all" });
+  list.appendChild(allRow);
   state.analysis.clusters.forEach((cluster) => {
     const clusterCount = filteredIncidentCount(cluster.incident_row_indices, visibleRows);
     if (visibleRows && clusterCount === 0) return;
@@ -247,14 +250,16 @@ function drawClusterList() {
 
     row.appendChild(toggle);
     const clusterSelection = { type: "cluster", cluster: cluster.id };
-    addClusterButton(
+    addTreeEntry(
       row,
-      `${clusterId(cluster.id)} - ${displayLabel(state.review, String(cluster.id), cluster.label)} (${clusterCount})`,
+      `${clusterId(cluster.id)} - ${displayLabel(state.review, String(cluster.id), cluster.label)}`,
+      clusterCount,
       clusterSelection,
       "cluster-label"
     );
-    row.appendChild(workflowBadge(clusterSelection));
+    row.appendChild(workflowStatus(clusterSelection));
     row.appendChild(reviewerLabel(cluster.id));
+    row.appendChild(rowMenuButton(clusterSelection));
     if (!stateMatches(state.review, String(cluster.id), state.workflowStates)) row.classList.add("context-parent");
     list.appendChild(row);
 
@@ -267,14 +272,16 @@ function drawClusterList() {
         const themeSelection = { type: "theme", cluster: cluster.id, theme: theme.id };
         const themeRow = document.createElement("div");
         themeRow.className = "tree-row theme-row";
-        addClusterButton(
+        addTreeEntry(
           themeRow,
-          `Theme ${theme.id} - ${displayLabel(state.review, `${cluster.id}:${theme.id}`, theme.label)} (${themeCount})`,
+          `Theme ${theme.id} - ${displayLabel(state.review, `${cluster.id}:${theme.id}`, theme.label)}`,
+          themeCount,
           themeSelection,
           "theme"
         );
-        themeRow.appendChild(workflowBadge(themeSelection));
+        themeRow.appendChild(workflowStatus(themeSelection));
         themeRow.appendChild(reviewerLabel(`${cluster.id}:${theme.id}`));
+        themeRow.appendChild(rowMenuButton(themeSelection));
         list.appendChild(themeRow);
       });
     }
@@ -323,22 +330,138 @@ function addClusterButton(list, text, selection, extraClass = "") {
   return button;
 }
 
-function workflowBadge(selection) {
+// The record count sits in its own column right of the label; clicking it selects the row too.
+function addTreeEntry(row, label, count, selection, extraClass = "") {
+  const button = addClusterButton(row, label, selection, extraClass);
+  const counter = document.createElement("span");
+  counter.className = "tree-count";
+  counter.textContent = count.toLocaleString();
+  counter.title = `${count.toLocaleString()} records`;
+  counter.addEventListener("click", () => button.click());
+  row.appendChild(counter);
+  return button;
+}
+
+function workflowStatus(selection) {
   const key = selectionKey(selection), workflow = effectiveWorkflow(state.review, key);
-  const badge = document.createElement("button");
-  badge.type = "button";
-  badge.dataset.workflowKey = key;
-  badge.setAttribute("aria-haspopup", "dialog");
-  badge.setAttribute("aria-controls", "workflowDialog");
-  badge.setAttribute("aria-label", `Open status and comments for ${selection.type} ${key}: ${statusLabels[workflow.status]}`);
-  badge.addEventListener("click", event => {
+  const status = document.createElement("span");
+  status.className = "tree-status";
+  status.textContent = statusLabels[workflow.status];
+  status.title = `${statusLabels[workflow.status]} — ${state.review?.annotations.entries[key]?.workflow ? "independent workflow" : "inherited from cluster"}`;
+  return status;
+}
+
+// ---- Row menu (⋮) ----
+// One menu element serves every row. The button carries data-workflow-key, so closing the
+// status dialog returns focus to the row it was opened from.
+const ROW_MENU_ITEMS = [
+  { action: "workflow", label: "Status and comments" },
+  { action: "people", label: "Involved people", soon: true },
+  { action: "quick", label: "Quick analysis", soon: true },
+];
+let rowMenuSelection = null;
+let rowMenuButtonOpen = null;
+
+function rowMenuButton(selection) {
+  const key = selectionKey(selection);
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "row-menu-button";
+  button.textContent = "⋮";
+  button.dataset.workflowKey = key;
+  button.setAttribute("aria-haspopup", "menu");
+  button.setAttribute("aria-expanded", "false");
+  button.setAttribute("aria-label", `More for ${selection.type} ${key}`);
+  button.title = "More actions";
+  button.addEventListener("click", (event) => {
     event.stopPropagation();
-    openWorkflow(selection, () => renderResults());
+    if (rowMenuButtonOpen === button) closeRowMenu();
+    else openRowMenu(button, selection);
   });
-  badge.className = "state-badge";
-  badge.textContent = statusLabels[workflow.status];
-  badge.title = state.review?.annotations.entries[key]?.workflow ? "Independent workflow" : "Inherited from cluster";
-  return badge;
+  button.addEventListener("keydown", (event) => {
+    if (event.key === "ArrowDown") {
+      event.preventDefault();
+      openRowMenu(button, selection);
+    }
+  });
+  return button;
+}
+
+function rowMenu() {
+  let menu = document.getElementById("rowMenu");
+  if (menu) return menu;
+  menu = document.createElement("div");
+  menu.id = "rowMenu";
+  menu.className = "row-menu hidden";
+  menu.setAttribute("role", "menu");
+  for (const item of ROW_MENU_ITEMS) {
+    const entry = document.createElement("button");
+    entry.type = "button";
+    entry.dataset.action = item.action;
+    entry.setAttribute("role", "menuitem");
+    entry.append(item.label);
+    if (item.soon) {
+      // aria-disabled keeps the entry focusable, so its hint can still be read.
+      entry.setAttribute("aria-disabled", "true");
+      entry.title = "Coming soon";
+      const hint = document.createElement("small");
+      hint.textContent = "Coming soon";
+      entry.append(hint);
+    }
+    menu.append(entry);
+  }
+  menu.addEventListener("click", (event) => {
+    const entry = event.target.closest("[data-action]");
+    if (!entry || entry.getAttribute("aria-disabled") === "true") return;
+    const selection = rowMenuSelection;
+    closeRowMenu();
+    if (entry.dataset.action === "workflow") openWorkflow(selection, () => renderResults());
+  });
+  menu.addEventListener("keydown", (event) => {
+    const entries = [...menu.querySelectorAll("[role=menuitem]")];
+    const index = entries.indexOf(document.activeElement);
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      event.preventDefault();
+      entries[(index + (event.key === "ArrowDown" ? 1 : entries.length - 1)) % entries.length].focus();
+    } else if (event.key === "Escape") {
+      event.preventDefault();
+      closeRowMenu(true);
+    } else if (event.key === "Tab") {
+      closeRowMenu();
+    }
+  });
+  document.body.append(menu);
+  document.addEventListener("click", (event) => {
+    if (rowMenuButtonOpen && !event.target.closest("#rowMenu")) closeRowMenu();
+  });
+  window.addEventListener("resize", () => closeRowMenu());
+  document.addEventListener("scroll", () => closeRowMenu(), true);
+  return menu;
+}
+
+function openRowMenu(button, selection) {
+  const menu = rowMenu();
+  closeRowMenu();
+  rowMenuSelection = selection;
+  rowMenuButtonOpen = button;
+  button.setAttribute("aria-expanded", "true");
+  menu.setAttribute("aria-label", `${selection.type === "theme" ? "Theme" : "Cluster"} ${selectionKey(selection)}`);
+  menu.classList.remove("hidden");
+  const anchor = button.getBoundingClientRect(), bounds = menu.getBoundingClientRect();
+  menu.style.left = `${Math.max(8, Math.min(anchor.right - bounds.width, window.innerWidth - bounds.width - 8))}px`;
+  const below = anchor.bottom + 2;
+  menu.style.top = `${below + bounds.height > window.innerHeight - 8 ? Math.max(8, anchor.top - bounds.height - 2) : below}px`;
+  menu.querySelector("[role=menuitem]").focus();
+}
+
+function closeRowMenu(returnFocus = false) {
+  if (!rowMenuButtonOpen) return;
+  const button = rowMenuButtonOpen;
+  rowMenuButtonOpen = null;
+  rowMenuSelection = null;
+  button.setAttribute("aria-expanded", "false");
+  document.getElementById("rowMenu")?.classList.add("hidden");
+  if (returnFocus && button.isConnected) button.focus();
 }
 
 // ---- Row data held by the server ----

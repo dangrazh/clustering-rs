@@ -19,7 +19,7 @@ try {
   assert.equal(await page.locator('#workflowDialog').isVisible(), false);
   assert.equal(await page.locator('.detail-pane #workflowPanel').count(), 0);
   const initialSelection=(await metadata()).selection;
-  await page.locator('[data-workflow-key="1"]').click();
+  await page.locator('[data-workflow-key="1"]').click();await page.locator('#rowMenu [data-action="workflow"]').click();
   assert.deepEqual((await metadata()).selection, initialSelection);
   const dialog=page.locator('#workflowDialog');
   let bounds=await dialog.boundingBox();
@@ -38,7 +38,8 @@ try {
   await page.keyboard.press('Escape');
   assert.equal(await page.locator('#workflowDialog').isVisible(),false);
   assert.equal(await page.locator('[data-workflow-key="1"]').evaluate(el=>el===document.activeElement),true);
-  await page.locator('[data-workflow-key="1"]').press('Enter');
+  // Enter opens the row menu with "Status and comments" focused; Enter again opens the dialog.
+  await page.locator('[data-workflow-key="1"]').press('Enter');await page.keyboard.press('Enter');
   await page.locator('.author-settings summary').click();
   await page.locator('#authorForm [name=name]').fill('Browser Reviewer');await page.locator('#authorForm [name=email]').fill('browser@example.org');
   await page.locator('#authorForm button').click();
@@ -56,16 +57,16 @@ try {
   await page.locator('#workflowForm [name=ownerEmail]').fill('owner@example.org');await page.locator('#workflowForm [name=eta]').fill('2020-01-01');
   await transition('InProgress');await transition('Solved');await changed(()=>page.locator('#undoWorkflow').click());
   await page.locator('#closeWorkflow').click();
-  await page.locator('.tree-toggle').first().click();await page.locator('[data-workflow-key="1:1"]').click();
+  await page.locator('.tree-toggle').first().click();await page.locator('[data-workflow-key="1:1"]').click();await page.locator('#rowMenu [data-action="workflow"]').click();
   await page.locator('#editLabel').click();await page.locator('#labelForm input').fill('Edited theme');
   await changed(()=>page.locator('#labelForm button').first().click());
   assert.equal((await metadata()).review.annotations.entries['1:1'].workflow,null);
   await transition('Solved');
   await page.locator('#closeWorkflow').click();
-  await page.locator('[data-workflow-key="1"]').click();await changed(()=>page.locator('#undoWorkflow').click());
+  await page.locator('[data-workflow-key="1"]').click();await page.locator('#rowMenu [data-action="workflow"]').click();await changed(()=>page.locator('#undoWorkflow').click());
   let data=await metadata();assert.equal(data.review.annotations.entries['1:1'].workflow.status,'Solved');assert.equal(data.review.annotations.entries['1'].workflow.status,'ToBeAddressed');
   await page.locator('#closeWorkflow').click();
-  await page.locator('[data-workflow-key="1:1"]').click();await changed(()=>page.locator('#inheritWorkflow').click());
+  await page.locator('[data-workflow-key="1:1"]').click();await page.locator('#rowMenu [data-action="workflow"]').click();await changed(()=>page.locator('#inheritWorkflow').click());
   data=await metadata();assert.equal(data.review.annotations.entries['1:1'].workflow,null);
   const history=data.review.annotations.entries['1:1'].history.length;
   await page.locator('#commentForm textarea').fill('Browser <script>plain text</script> comment');await changed(()=>page.locator('#commentForm button').click());

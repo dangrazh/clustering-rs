@@ -37,7 +37,11 @@ export function reviewerLabel(cluster) {
     : reviewer.userId
       ? state.users?.find(user => user.id === reviewer.userId)?.name || reviewer.recorded?.name || "Reviewer"
       : "Unassigned";
-  span.title = span.textContent;
+  // The full name shows as a tooltip only when the column is too narrow for it.
+  span.addEventListener("mouseenter", () => {
+    if (span.scrollWidth > span.clientWidth) span.title = span.textContent;
+    else span.removeAttribute("title");
+  });
   return span;
 }
 

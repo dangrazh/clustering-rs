@@ -59,12 +59,12 @@ try {
   }
   const alice=await page(process.env.FIXTURE_ALICE,"Alice"),bob=await page(process.env.FIXTURE_BOB,"Bob");
   await alice.locator('#clusterList .tree-toggle').first().click();
-  await alice.locator('[data-workflow-key="1:1"]').click();await alice.getByRole('button',{name:'Claim',exact:true}).click();
+  await alice.locator('[data-workflow-key="1:1"]').click();await alice.locator('#rowMenu [data-action="workflow"]').click();await alice.getByRole('button',{name:'Claim',exact:true}).click();
   await expect(alice.locator('#workflowPanel .reviewer-assignment')).toContainText('Theme reviewer');
   await expect.poll(()=>bob.evaluate(async()=>{const {state}=await import('/state.js');return state.shared.reviewers['1:1']?.value?.recorded?.name;})).toBe('Alice');
   await expect.poll(()=>bob.evaluate(async()=>{const {state}=await import('/state.js');return state.shared.reviewers['1']?.value?.userId;})).toBe(null);
   await alice.getByRole('button',{name:'Inherit cluster reviewer',exact:true}).click();await alice.locator('#closeWorkflow').click();
-  for(const p of [alice,bob]){await p.locator('[data-workflow-key="1"]').click();await p.locator("#editLabel").click();}
+  for(const p of [alice,bob]){await p.locator('[data-workflow-key="1"]').click();await p.locator('#rowMenu [data-action="workflow"]').click();await p.locator("#editLabel").click();}
   await alice.locator('#labelForm input').fill("Alice's label");await bob.locator('#labelForm input').fill("Bob's retained draft");
   await alice.locator('#labelForm button').first().click();
   await expect(alice.locator("#workflowPanel .workflow-label")).toHaveText("Alice's label");
@@ -72,11 +72,11 @@ try {
   await bob.locator('#labelForm button').first().click();await expect(bob.locator("#workflowError")).toContainText("changed");
   await bob.locator('#labelForm button').first().click();await bob.getByRole("dialog",{name:"Review conflicting change"}).getByRole("button",{name:"Submit draft"}).click();
   await expect(bob.locator("#workflowPanel .workflow-label")).toHaveText("Bob's retained draft");
-  await alice.locator("#closeWorkflow").click();await alice.locator('[data-workflow-key="1"]').click();
+  await alice.locator("#closeWorkflow").click();await alice.locator('[data-workflow-key="1"]').click();await alice.locator('#rowMenu [data-action="workflow"]').click();
   await expect(alice.locator("#workflowPanel .workflow-label")).toHaveText("Bob's retained draft");
   await alice.locator('#commentForm textarea').fill("Alice's comment");await alice.locator('#commentForm button').click();
   await expect(alice.locator("#commentList")).toContainText("Alice's comment");
-  await bob.locator("#closeWorkflow").click();await bob.locator('[data-workflow-key="1"]').click();
+  await bob.locator("#closeWorkflow").click();await bob.locator('[data-workflow-key="1"]').click();await bob.locator('#rowMenu [data-action="workflow"]').click();
   await expect(bob.locator("#commentList")).toContainText("Alice's comment");await expect(bob.locator("#commentList [data-edit]")).toHaveCount(0);
   await bob.getByRole("button",{name:"Claim",exact:true}).click();
   await expect(bob.locator("#workflowPanel select").first()).toHaveValue(await bob.evaluate(async()=>{const {state}=await import('/state.js');return state.user.id;}));
@@ -98,7 +98,7 @@ try {
   }
   await expect(alice.locator("#pivotTable table")).toBeVisible({timeout:30000});
   await alice.evaluate(async()=>{const {state}=await import('/state.js');state.pivotRows=[];state.pivotColumns=[];});
-  await alice.locator('[data-step="results"]').click();await alice.locator('[data-workflow-key="1"]').click();
+  await alice.locator('[data-step="results"]').click();await alice.locator('[data-workflow-key="1"]').click();await alice.locator('#rowMenu [data-action="workflow"]').click();
   await alice.locator("#commentForm textarea").fill("Retried once after lost acknowledgment");
   await alice.route("**/api/analyses/*/commands",async route=>{
     await route.fetch();await route.abort("failed");
@@ -140,7 +140,7 @@ try {
   await expect(alice.locator("#sharedTitle")).toContainText("Temporary analysis");
   await alice.locator("#centralSave").click();const saveDialog=alice.getByRole("dialog",{name:"Save analysis centrally"});await saveDialog.getByLabel("Analysis name").fill("Imported browser acceptance");await saveDialog.getByRole("button",{name:"Save",exact:true}).click();
   await expect(alice.locator("#sharedTitle")).toHaveText("Imported browser acceptance");
-  await alice.locator('[data-workflow-key="1"]').click();await expect(alice.locator("#commentList [data-edit]")).toHaveCount(0);
+  await alice.locator('[data-workflow-key="1"]').click();await alice.locator('#rowMenu [data-action="workflow"]').click();await expect(alice.locator("#commentList [data-edit]")).toHaveCount(0);
   await expect(alice.locator("#workflowPanel")).toContainText("unconfirmed");
   for(const [p,mode] of [[alice,"light"],[bob,"dark"]]){
     if(await p.locator("#workflowDialog").isVisible())await p.locator("#closeWorkflow").click();

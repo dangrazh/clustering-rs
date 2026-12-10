@@ -47,7 +47,7 @@ try {
  await reader.page.locator('.dashboard-list[data-list=catalogAnalyses]').getByRole('button',{name:'Migration A',exact:true}).click();
  await reader.page.locator('#results.active').waitFor();
  assert.equal(await reader.page.locator('#editColumnTypes').isDisabled(),true);
- await reader.page.locator('[data-workflow-key]').first().click();
+ await reader.page.locator('[data-workflow-key]').first().click();await reader.page.locator('#rowMenu [data-action="workflow"]').click();
  await reader.page.locator('#workflowDialog[open]').waitFor();
  assert.equal(await reader.page.locator('#workflowPanel').getByRole('button',{name:'Assign',exact:true}).isDisabled(),true);
  assert.equal(await reader.page.locator('#workflowPanel').getByRole('button',{name:'Save workflow',exact:true}).isDisabled(),true);
