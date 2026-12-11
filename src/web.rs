@@ -500,6 +500,9 @@ async fn handle(request: Request<Incoming>, mut state: WebState) -> Result<Respo
             include_str!("web_assets/dashboard.js"),
         )),
         (Method::GET, "/columns.js") => Ok(text_response(StatusCode::OK,"text/javascript",include_str!("web_assets/columns.js"))),
+        (Method::GET, "/filter-values.js") => Ok(text_response(StatusCode::OK, "text/javascript; charset=utf-8", include_str!("web_assets/filter-values.js"))),
+        (Method::GET, "/pivot.js") => Ok(text_response(StatusCode::OK, "text/javascript; charset=utf-8", include_str!("web_assets/pivot.js"))),
+        (Method::GET, "/row-dialogs.js") => Ok(text_response(StatusCode::OK, "text/javascript; charset=utf-8", include_str!("web_assets/row-dialogs.js"))),
         (Method::GET, "/reviewers.js") => Ok(text_response(
             StatusCode::OK,
             "text/javascript; charset=utf-8",

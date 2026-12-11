@@ -72,14 +72,14 @@ export function openWorkflow(selection, onChange) {
 function setWorkflowBounds(dialog, bounds) {
   Object.assign(dialog.style, { margin: "0", left: `${bounds.x}px`, top: `${bounds.y}px`, width: `${bounds.width}px`, height: `${bounds.height}px` });
 }
-function fitWorkflowDialog(dialog) {
+export function fitWorkflowDialog(dialog) {
   const bounds = dialog.getBoundingClientRect();
   const width = Math.min(bounds.width, window.innerWidth - 32);
   const height = Math.min(bounds.height, window.innerHeight - 48);
   setWorkflowBounds(dialog, { width, height, x: Math.max(16, Math.min(bounds.x, window.innerWidth - width - 16)), y: Math.max(24, Math.min(bounds.y, window.innerHeight - height - 24)) });
 }
-function bindWorkflowGeometry(dialog) {
-  const header = dialog.querySelector(".workflow-dialog-header");
+// Dragging the header moves the popup; its edges and corners resize it. Used by every popup.
+export function bindWorkflowGeometry(dialog, header = dialog.querySelector(".workflow-dialog-header")) {
   const clamp = (value, min, max) => Math.max(min, Math.min(value, max));
   function adjust(start, dx, dy, edge) {
     const right = window.innerWidth - 16, bottom = window.innerHeight - 24;

@@ -80,3 +80,56 @@ test("sorting is numeric for counts, keeps the total last and blanks only repeat
   state.pivotSort = { key: "label:City", direction: "asc" };
   assert.deepEqual(cells(pivotView(pivot)).map((row) => row.slice(0, 2)), [["Closed", "Bern"], ["Open", "Bern"], ["", "Zurich"], ["Total", ""]]);
 });
+
+// ---- Popups of the ⋮ menu ----
+import { findColumn, peopleCounts, quickCellLabel } from "../src/web_assets/row-dialogs.js";
+import { emptyPivotModel, movePivotField as moveIn, pivotView as viewOf } from "../src/web_assets/pivot.js";
+
+test("people fields are found whatever their case and spacing", () => {
+  const headers = ["Number", "assignee bus name", "Resolved_By_Name"];
+  assert.equal(findColumn(headers, "Assignee Bus Name"), 1);
+  assert.equal(findColumn(headers, "Resolved By Name"), 2);
+  assert.equal(findColumn(headers, "Assigned To"), -1);
+});
+
+test("people are listed with their record counts and records, most records first", () => {
+  const people = {
+    recordCount: 6,
+    headers: ["Resolved By Name", "Count"],
+    numericColumns: [1],
+    rows: [
+      { cells: ["Bob", "2"], labels: ["Bob"], total: false, rowIndices: [0, 3] },
+      { cells: ["", "1"], labels: [""], total: false, rowIndices: [5] },
+      { cells: ["Ann", "2"], labels: ["Ann"], total: false, rowIndices: [1, 2] },
+      { cells: ["Cy", "1"], labels: ["Cy"], total: false, rowIndices: [4] },
+      { cells: ["Total", "6"], labels: [], total: true },
+    ],
+  };
+  assert.deepEqual(peopleCounts(people), [
+    { name: "Ann", records: 2, rowIndices: [1, 2] },
+    { name: "Bob", records: 2, rowIndices: [0, 3] },
+    { name: "", records: 1, rowIndices: [5] },
+    { name: "Cy", records: 1, rowIndices: [4] },
+  ]);
+});
+
+test("a quick analysis keeps its own layout and view, apart from the Pivot pane", () => {
+  layout([1], []);
+  Object.assign(state, { pivotFilters: {}, pivotSort: null });
+  const quick = emptyPivotModel();
+  assert.equal(moveIn(quick, 2, "rows"), true);
+  assert.equal(moveIn(quick, 2, "rows", 0), false);
+  quick.filters["label:City"] = { selected: ["Zurich"], query: "", searchDeselected: false };
+  assert.deepEqual(quick.rows, [2]);
+  assert.deepEqual(state.pivotRows, [1]);
+  assert.equal(viewOf(quick, pivot).shown, 1);
+  assert.equal(pivotView(pivot).shown, 3);
+});
+
+test("a quick analysis count is described by its row and column values", () => {
+  const model = { rows: [0, 1] };
+  const row = { cells: ["", "Zurich"], labels: ["Open", "Zurich"], total: false };
+  assert.equal(quickCellLabel(model, row, [{ column: 4, selected: ["P1"] }]), "Open / Zurich / P1");
+  assert.equal(quickCellLabel({ rows: [] }, { cells: ["Count"], total: false }, [{ column: 2, selected: [""] }]), "(blank)");
+  assert.equal(quickCellLabel(model, { cells: [], total: true }, []), "total");
+});
