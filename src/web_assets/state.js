@@ -39,6 +39,8 @@ export const state = {
   pivotFilters: {},
   pivotSort: null,
   pivotOpenFilter: null,
+  // Cluster IDs marked with "Select for merge" in the Results tree.
+  mergeSelection: new Set(),
   selectedPivotRowIndices: null,
   selectedPivotRowLabel: "",
   // What the server has told this view about its rows; see results.js.

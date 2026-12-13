@@ -18,6 +18,7 @@ pub mod logging;
 pub mod migration;
 pub mod model;
 pub mod progress;
+pub mod restructure;
 pub mod schema;
 pub mod session;
 pub mod static_data;

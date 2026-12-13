@@ -488,7 +488,7 @@ fn validate_comment(text: &str) -> Result<()> {
     }
     Ok(())
 }
-fn validate_label(label: &str) -> Result<()> {
+pub fn validate_label(label: &str) -> Result<()> {
     ensure!(
         !label.trim().is_empty()
             && label.chars().count() <= 500

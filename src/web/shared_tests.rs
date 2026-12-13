@@ -814,6 +814,11 @@ async fn regenerating_titles_keeps_renames_and_respects_owners_and_series() -> R
     let refused = regenerate(&alice, &a.csrf, &member, 0).await?;
     assert_eq!(refused.status(), 409);
     assert!(refused.text().await?.contains("Monthly"));
+    // The review data names the series, so the browser can grey out cluster changes.
+    let review: Value = client.get(url(&member, "review")).header("Cookie", format!("app_session={alice}")).send().await?.error_for_status()?.json().await?;
+    assert_eq!(review["series"], "Monthly");
+    let review: Value = client.get(url(&aid, "review")).header("Cookie", format!("app_session={alice}")).send().await?.error_for_status()?.json().await?;
+    assert!(review["series"].is_null());
     Ok(())
 }
 

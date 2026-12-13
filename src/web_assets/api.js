@@ -117,6 +117,19 @@ export async function fetchPivot(jobId, rowIndices, rowColumns, columnColumns, o
   }}finally{await reader.cancel().catch(()=>{});reader.releaseLock();}
 }
 
+// Merges clusters or makes a new one (`change`: { kind: "merge", target, others, label } or
+// { kind: "create", rows, label }). A saved analysis checks its version, an unsaved one the
+// revision of its review data, so a change based on outdated clusters is refused.
+export async function restructureClusters(change) {
+  const saved = !!state.analysisId;
+  const url = saved ? `/api/analyses/${state.analysisId}/restructure` : `/api/jobs/${state.jobId}/restructure`;
+  const body = saved
+    ? { commandId: crypto.randomUUID(), expected: state.shared?.analysis.version, change }
+    : { revision: state.review.annotations.revision, change };
+  const response = await request(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  return jsonOrThrow(response);
+}
+
 export async function exportExcel(jobId, rowIndices) {
   await downloadPost(`/api/jobs/${jobId}/incidents/export`, { rowIndices }, "clustered_incidents.xlsx");
 }

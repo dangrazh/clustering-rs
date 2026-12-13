@@ -9,6 +9,7 @@ import { clusterId, clusterKey, escapeHtml, sameSelection } from "./utils.js";
 import { activeFilterValues, compareDetailValues, detailCellValue, detailFilterLabel, detailFilterSummary, isDetailFilterActive } from "./filter-values.js";
 import { createPivot, modelOver, movePivotField as movePivotLayout, pivotCellFilters as cellFilters, pivotView as pivotViewOf } from "./pivot.js";
 import { openInvolvedPeople, openQuickAnalysis, closeRowDialogs } from "./row-dialogs.js";
+import { newClusterDialog, restructureRefusal } from "./cluster-edit.js";
 
 export function bindResultsEvents() {
   document.getElementById("editColumnTypes").onclick=()=>editColumnTypes(snapshot=>{applyReviewResponse(snapshot);renderResults();});
@@ -56,6 +57,7 @@ export function bindResultsEvents() {
   });
 
   document.getElementById("quickAnalysisResults").addEventListener("click", openResultsQuickAnalysis);
+  document.getElementById("createCluster").addEventListener("click", createCluster);
 
   document.getElementById("clearDrilldown").addEventListener("click", () => {
     clearDetailDrilldown();
@@ -118,6 +120,9 @@ export async function loadSavedSession(file) {
 
 function initializeResult(run, jobId, metadata) {
   normalizeRunSettings(run);
+  // Clusters marked for merging stay marked while the same analysis reloads, if they still exist.
+  const ids = new Set(run.clusters.map((cluster) => cluster.id));
+  state.mergeSelection = new Set(state.jobId === jobId ? [...(state.mergeSelection || [])].filter((id) => ids.has(id)) : []);
   state.analysis = run;
   state.rowData = emptyRowData();
   state.source = null;
@@ -175,7 +180,18 @@ export function renderResults(preserveEditor = false) {
   window.dispatchEvent(new Event("reviewer-render"));
   renderClusterList();
   renderDetailRows();
+  syncCreateCluster();
   if (!preserveEditor) renderWorkflow(() => renderResults());
+}
+
+// "Create cluster" is greyed out, with the reason as its tooltip, when the clusters cannot change.
+const CREATE_CLUSTER_TITLE = "Move the records of the details table, with its filters, to a new cluster";
+function syncCreateCluster() {
+  const button = document.getElementById("createCluster");
+  if (!button) return;
+  const refusal = restructureRefusal();
+  button.disabled = Boolean(refusal);
+  button.title = refusal || CREATE_CLUSTER_TITLE;
 }
 
 function syncDetailScrollbar(){
@@ -194,6 +210,7 @@ function drawClusterList() {
   const list = document.getElementById("clusterList");
   const visibleRows = treeVisibleRows();
   list.innerHTML = "";
+  if (state.mergeSelection?.size) list.append(mergeNotice());
   const allRow = document.createElement("div");
   allRow.className = "tree-row all-row";
   addTreeEntry(allRow, "All incidents", visibleRows ? visibleRows.size : state.analysis.processed_row_indices.length, { type: "all" });
@@ -209,6 +226,7 @@ function drawClusterList() {
     const expanded = state.expandedClusters.has(key)||!!query;
     const row = document.createElement("div");
     row.className = "tree-row";
+    if (state.mergeSelection?.has(cluster.id)) row.classList.add("merge-selected");
 
     const toggle = document.createElement("button");
     toggle.className = "tree-toggle";
@@ -238,6 +256,12 @@ function drawClusterList() {
     row.appendChild(workflowStatus(clusterSelection));
     row.appendChild(reviewerLabel(cluster.id));
     row.appendChild(rowMenuButton(clusterSelection));
+    if (state.mergeSelection?.has(cluster.id)) {
+      const mark = document.createElement("span");
+      mark.className = "visually-hidden";
+      mark.textContent = " (selected for merge)";
+      row.querySelector(".cluster-item").append(mark);
+    }
     if (!stateMatches(state.review, String(cluster.id), state.workflowStates)) row.classList.add("context-parent");
     list.appendChild(row);
 
@@ -270,6 +294,26 @@ function drawClusterList() {
     message.textContent = "No clusters match the current filters.";
     list.append(message);
   }
+}
+
+// Above the tree while clusters are marked: how many, and a way to unmark them all.
+function mergeNotice() {
+  const notice = document.createElement("div");
+  notice.className = "merge-notice";
+  notice.setAttribute("role", "status");
+  const count = state.mergeSelection.size;
+  const text = document.createElement("span");
+  text.textContent = `${count} cluster${count === 1 ? "" : "s"} selected for merge: ${[...state.mergeSelection].map(clusterId).join(", ")}`;
+  const clear = document.createElement("button");
+  clear.type = "button";
+  clear.textContent = "Clear";
+  clear.title = "Unmark all clusters selected for merge";
+  clear.addEventListener("click", () => {
+    state.mergeSelection.clear();
+    renderClusterList();
+  });
+  notice.append(text, clear);
+  return notice;
 }
 
 export function treeVisibleRows() {
@@ -330,13 +374,26 @@ function workflowStatus(selection) {
 }
 
 // ---- Row menu (⋮) ----
-// One menu element serves every row. The button carries data-workflow-key, so closing the
-// status dialog returns focus to the row it was opened from.
-const ROW_MENU_ITEMS = [
-  { action: "workflow", label: "Status and comments" },
-  { action: "people", label: "Involved people" },
-  { action: "quick", label: "Quick analysis" },
-];
+// One menu element serves every row; its entries depend on the row. The button carries
+// data-workflow-key, so closing a popup returns focus to the row it was opened from.
+// Clusters (not themes, not Unclustered) can also be marked for merging and merged.
+function rowMenuItems(selection) {
+  const items = [
+    { action: "workflow", label: "Status and comments" },
+    { action: "people", label: "Involved people" },
+    { action: "quick", label: "Quick analysis" },
+  ];
+  if (selection.type !== "cluster" || selection.cluster === 0) return items;
+  const refusal = restructureRefusal();
+  const marked = state.mergeSelection?.has(selection.cluster);
+  const others = [...(state.mergeSelection || [])].filter((id) => id !== selection.cluster);
+  items.push(
+    { separator: true },
+    { action: "mergeSelect", label: marked ? "Unselect for merge" : "Select for merge", disabled: refusal },
+    { action: "merge", label: "Merge with selected", disabled: refusal || (others.length ? "" : "Select other clusters first") }
+  );
+  return items;
+}
 let rowMenuSelection = null;
 let rowMenuButtonOpen = null;
 
@@ -372,27 +429,13 @@ function rowMenu() {
   menu.id = "rowMenu";
   menu.className = "row-menu hidden";
   menu.setAttribute("role", "menu");
-  for (const item of ROW_MENU_ITEMS) {
-    const entry = document.createElement("button");
-    entry.type = "button";
-    entry.dataset.action = item.action;
-    entry.setAttribute("role", "menuitem");
-    entry.append(item.label);
-    if (item.soon) {
-      // aria-disabled keeps the entry focusable, so its hint can still be read.
-      entry.setAttribute("aria-disabled", "true");
-      entry.title = "Coming soon";
-      const hint = document.createElement("small");
-      hint.textContent = "Coming soon";
-      entry.append(hint);
-    }
-    menu.append(entry);
-  }
   menu.addEventListener("click", (event) => {
     const entry = event.target.closest("[data-action]");
     if (!entry || entry.getAttribute("aria-disabled") === "true") return;
     const selection = rowMenuSelection;
     closeRowMenu();
+    if (entry.dataset.action === "mergeSelect") toggleMergeSelection(selection.cluster);
+    if (entry.dataset.action === "merge") mergeClusters(selection.cluster);
     if (entry.dataset.action === "workflow") openWorkflow(selection, () => renderResults());
     if (entry.dataset.action === "people") openInvolvedPeople(selection, rowDialogContext(selection));
     if (entry.dataset.action === "quick") openQuickAnalysis(selection, rowDialogContext(selection));
@@ -419,9 +462,37 @@ function rowMenu() {
   return menu;
 }
 
+function fillRowMenu(menu, selection) {
+  menu.replaceChildren();
+  for (const item of rowMenuItems(selection)) {
+    if (item.separator) {
+      const line = document.createElement("div");
+      line.className = "row-menu-separator";
+      line.setAttribute("role", "separator");
+      menu.append(line);
+      continue;
+    }
+    const entry = document.createElement("button");
+    entry.type = "button";
+    entry.dataset.action = item.action;
+    entry.setAttribute("role", "menuitem");
+    entry.append(item.label);
+    if (item.disabled) {
+      // aria-disabled keeps the entry focusable, so its reason can still be read.
+      entry.setAttribute("aria-disabled", "true");
+      entry.title = item.disabled;
+      const hint = document.createElement("small");
+      hint.textContent = item.disabled;
+      entry.append(hint);
+    }
+    menu.append(entry);
+  }
+}
+
 function openRowMenu(button, selection) {
   const menu = rowMenu();
   closeRowMenu();
+  fillRowMenu(menu, selection);
   rowMenuSelection = selection;
   rowMenuButtonOpen = button;
   button.setAttribute("aria-expanded", "true");
@@ -635,6 +706,82 @@ function rowDialogContext(selection) {
       showStep("results");
     },
   };
+}
+
+// ---- Merging and creating clusters (see cluster-edit.js and src/restructure.rs) ----
+function toggleMergeSelection(cluster) {
+  if (state.mergeSelection.has(cluster)) state.mergeSelection.delete(cluster);
+  else state.mergeSelection.add(cluster);
+  renderClusterList();
+}
+
+async function mergeClusters(target) {
+  const others = [...state.mergeSelection].filter((id) => id !== target);
+  const clusters = [target, ...others].map((id) => state.analysis.clusters.find((cluster) => cluster.id === id)).filter(Boolean);
+  const records = clusters.reduce((sum, cluster) => sum + cluster.incident_row_indices.length, 0);
+  const themes = clusters.reduce((sum, cluster) => sum + cluster.subgroups.length, 0);
+  const result = await newClusterDialog({
+    title: "Merge clusters",
+    message:
+      `${others.map(clusterId).join(", ")} and ${clusterId(target)} become one new cluster with ` +
+      `${records.toLocaleString()} records and ${themes} themes. The themes keep their status, reviewer and comments; ` +
+      `the merged clusters' own comments move to the new cluster, and the merged clusters are removed.`,
+    change: { kind: "merge", target, others },
+  });
+  if (!result) return;
+  state.mergeSelection.clear();
+  await reloadAfterRestructure(result.cluster);
+}
+
+async function createCluster() {
+  if (!state.analysis || restructureRefusal()) return;
+  const button = document.getElementById("createCluster");
+  button.disabled = true;
+  try {
+    await ensureRowData();
+  } catch (error) {
+    reportRowError(error);
+    return;
+  } finally {
+    syncCreateCluster();
+  }
+  const rows = visibleDetailRowIndices();
+  if (!rows.length) {
+    setStatus("No records are shown to put in a new cluster.", true);
+    return;
+  }
+  const result = await newClusterDialog({
+    title: "Create cluster",
+    message:
+      `The ${rows.length.toLocaleString()} records shown in the details table (all pages, with the current filters) move to a new cluster, ` +
+      `whose themes are detected like the analysis does. Themes and clusters left without records are removed.`,
+    change: { kind: "create", rows },
+  });
+  if (result) await reloadAfterRestructure(result.cluster);
+}
+
+// After the clusters changed: the analysis is read again, with the view kept but filters
+// cleared, and the new cluster selected (`cluster`, when this person made the change).
+export async function reloadAfterRestructure(cluster = null) {
+  const view = captureView(state);
+  const loaded = await loadResult(state.jobId);
+  if (loaded === false) return;
+  restoreView(state, view);
+  const ids = new Set(state.analysis.clusters.map((item) => String(item.id)));
+  state.expandedClusters = new Set([...state.expandedClusters].filter((id) => ids.has(id)));
+  if (cluster != null) {
+    clearResultsFilters(state);
+    state.selection = { type: "cluster", cluster: Number(cluster) };
+    state.expandedClusters.add(String(cluster));
+  } else if (state.selection?.cluster != null && !ids.has(String(state.selection.cluster))) {
+    state.selection = { type: "all" };
+  } else if (state.selection?.type === "theme") {
+    const owner = state.analysis.clusters.find((item) => item.id === state.selection.cluster);
+    if (!owner?.subgroups.some((theme) => theme.id === state.selection.theme)) state.selection = { type: "cluster", cluster: owner.id };
+  }
+  state.detailPage = 1;
+  renderResults();
+  if (cluster != null) document.querySelector(`[data-workflow-key="${CSS.escape(String(cluster))}"]`)?.closest(".tree-row")?.scrollIntoView({ block: "nearest" });
 }
 
 // Quick analysis from the Results pane: the records of the details table, all pages, with

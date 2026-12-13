@@ -6,6 +6,12 @@ use crate::workflow::Workflow;
 /// Titles are analysis-wide, so only the owner or a SysAdmin may regenerate them. Series
 /// identify their periods by fingerprint, which titles are part of.
 async fn regenerate_allowed(c: &Connection, info: &AnalysisInfo, user: &User, admin: bool, expected: u64) -> Result<()> {
+    change_allowed(c, info, user, admin, expected, "Its titles cannot be regenerated").await
+}
+
+/// The analysis-wide changes (titles, clusters) are for the owner or a SysAdmin, on an
+/// analysis that is not archived and not part of a series, which tracks its clusters.
+async fn change_allowed(c: &Connection, info: &AnalysisInfo, user: &User, admin: bool, expected: u64, refused: &str) -> Result<()> {
     if info.owner.id != user.id && !admin {
         return Err(AppError::Forbidden.into());
     }
@@ -23,7 +29,7 @@ async fn regenerate_allowed(c: &Connection, info: &AnalysisInfo, user: &User, ad
         .await?
     {
         return Err(AppError::Conflict(format!(
-            "This analysis belongs to the series “{}”. Its titles cannot be regenerated while series track its clusters.",
+            "This analysis belongs to the series “{}”. {refused} while series track its clusters.",
             r.get::<String>(0)?
         ))
         .into());
@@ -175,6 +181,121 @@ impl Store {
             outbox(&c, aid, json!({"kind":"regenerateTitles","by":user.name,"byId":user.id})).await?;
             let result = json!({
                 "version": info.version + 1,
+                "replaced": (references == 0 && info.artifact != artifact).then_some(info.artifact),
+            });
+            save_receipt(&c, &user.id, command, &hash, &result).await?;
+            Ok(result)
+        }
+        .await;
+        finish(&c, result).await
+    }
+
+    /// Checks that `user` may merge or create clusters, before any work is done.
+    pub async fn check_restructure(&self, user: &User, admin: bool, aid: &str, expected: u64) -> Result<AnalysisInfo> {
+        let c = self.connect().await?;
+        let info = info(&c, aid).await?;
+        change_allowed(&c, &info, user, admin, expected, "Its clusters cannot be changed").await?;
+        Ok(info)
+    }
+
+    /// Points an analysis at a new artifact whose clusters were merged or created by hand
+    /// (see `crate::restructure`), and moves the review data the way `plan` says: themes keep
+    /// theirs under their new keys, the new cluster takes the removed clusters' comments, and
+    /// removed entities lose the rest. Comments or edits made meanwhile follow the same rules.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn restructure(
+        &self,
+        user: &User,
+        admin: bool,
+        aid: &str,
+        command: &str,
+        expected: u64,
+        artifact: &str,
+        fingerprint: &str,
+        summaries: &[Value],
+        plan: &crate::restructure::Plan,
+        audit_entry: (&str, Value, Value),
+    ) -> Result<Value> {
+        uuid::Uuid::parse_str(command)?;
+        ensure!(!artifact.contains('/') && !artifact.contains('\\'), "Invalid artifact name");
+        let _m = self.maintenance.read().await;
+        let analysis = self.lock(&format!("analysis:{aid}"));
+        let _a = analysis.write().await;
+        let series = self.lock("series-catalog");
+        let _s = series.write().await;
+        let _w = self.writers.acquire().await?;
+        let c = self.connect().await?;
+        execute(&c, "BEGIN CONCURRENT").await?;
+        let hash = digest(format!("restructure:{aid}:{expected}:{artifact}").as_bytes());
+        let cluster = plan.cluster_key();
+        let result = async {
+            if let Some(r) = receipt(&c, &user.id, command, &hash).await? {
+                return Ok(r);
+            }
+            let info = info(&c, aid).await?;
+            change_allowed(&c, &info, user, admin, expected, "Its clusters cannot be changed").await?;
+            c.execute(
+                "UPDATE analyses SET artifact=?,fingerprint=?,version=version+1 WHERE id=?",
+                params![artifact, fingerprint, aid],
+            )
+            .await?;
+            for (from, to) in &plan.moved {
+                for table in ["entities", "reviewers", "comments"] {
+                    c.execute(&format!("UPDATE {table} SET entity=? WHERE analysis=? AND entity=?"), params![to.as_str(), aid, from.as_str()]).await?;
+                }
+                // History events name their entity, which validation checks.
+                let mut rows = c.query("SELECT id,value FROM history WHERE analysis=? AND entity=?", params![aid, from.as_str()]).await?;
+                let mut events = Vec::new();
+                while let Some(r) = rows.next().await? {
+                    let mut event: Value = serde_json::from_str(&r.get::<String>(1)?)?;
+                    event["target"] = json!(to);
+                    events.push((r.get::<String>(0)?, event.to_string()));
+                }
+                for (id, value) in events {
+                    c.execute("UPDATE history SET entity=?,value=? WHERE analysis=? AND id=?", params![to.as_str(), value, aid, id]).await?;
+                }
+            }
+            for key in &plan.added {
+                let workflow = (!key.contains(':')).then(Workflow::default);
+                c.execute(
+                    "INSERT INTO entities(analysis,entity,workflow,label) VALUES(?,?,?,NULL)",
+                    params![aid, key.as_str(), serde_json::to_string(&workflow)?],
+                )
+                .await?;
+                if !key.contains(':') {
+                    c.execute(
+                        "INSERT INTO reviewers(analysis,entity,value,user_id) VALUES(?,?,?,NULL)",
+                        params![aid, key.as_str(), serde_json::to_string(&Reviewer::default())?],
+                    )
+                    .await?;
+                }
+            }
+            for key in &plan.comments_from {
+                c.execute("UPDATE comments SET entity=? WHERE analysis=? AND entity=?", params![cluster.as_str(), aid, key.as_str()]).await?;
+            }
+            for key in &plan.removed {
+                for table in ["entities", "reviewers", "comments", "history"] {
+                    c.execute(&format!("DELETE FROM {table} WHERE analysis=? AND entity=?"), params![aid, key.as_str()]).await?;
+                }
+            }
+            c.execute("DELETE FROM dashboard_entities WHERE analysis=?", [aid]).await?;
+            dashboard::insert_summaries(&c, aid, summaries).await?;
+            let (kind, before, after) = audit_entry.clone();
+            audit(&c, aid, &cluster, user, kind, before, after).await?;
+            let references = c
+                .query(
+                    "SELECT (SELECT COUNT(*) FROM analyses WHERE artifact=?)+(SELECT COUNT(*) FROM jobs WHERE artifact=?)",
+                    params![info.artifact.as_str(), info.artifact.as_str()],
+                )
+                .await?
+                .next()
+                .await?
+                .context("Missing reference count")?
+                .get::<i64>(0)?;
+            outbox(&c, aid, json!({"kind":"restructure","action":kind,"cluster":cluster,"by":user.name,"byId":user.id})).await?;
+            let result = json!({
+                "version": info.version + 1,
+                "cluster": cluster,
                 "replaced": (references == 0 && info.artifact != artifact).then_some(info.artifact),
             });
             save_receipt(&c, &user.id, command, &hash, &result).await?;

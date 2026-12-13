@@ -505,10 +505,21 @@ impl Store {
             .await?
             .context("Missing shared revision")?
             .get::<i64>(0)?;
+        // The series this analysis belongs to; its clusters cannot be changed while it does.
+        let series = c
+            .query(
+                "SELECT s.name FROM trend_membership m JOIN trend_series s ON s.id=m.series WHERE m.analysis=?",
+                [aid],
+            )
+            .await?
+            .next()
+            .await?
+            .map(|r| r.get::<String>(0))
+            .transpose()?;
         let columns=c.query("SELECT value,version FROM column_metadata WHERE analysis=?",[aid]).await?.next().await?;
         let (types,type_version)=match columns{Some(r)=>(serde_json::from_str::<Value>(&r.get::<String>(0)?)?,r.get::<i64>(1)?),None=>(Value::Null,0)};
         Ok(
-            json!({"columnTypes":types,"columnTypesVersion":type_version,"sharedRevision":shared_revision,"review":ReviewData{analysis_id:aid.into(),fingerprint:analysis.fingerprint.clone(),annotations},"view":view,"allowedActions":allowed,"versions":versions,"reviewers":reviewers,"commentAccess":comment_access,"audit":audit,"analysis":analysis}),
+            json!({"columnTypes":types,"columnTypesVersion":type_version,"sharedRevision":shared_revision,"review":ReviewData{analysis_id:aid.into(),fingerprint:analysis.fingerprint.clone(),annotations},"view":view,"allowedActions":allowed,"versions":versions,"reviewers":reviewers,"commentAccess":comment_access,"audit":audit,"analysis":analysis,"series":series}),
         )
     }
     pub async fn command(self: &Arc<Self>, aid: String, user: User, cmd: Command) -> Result<Value> {

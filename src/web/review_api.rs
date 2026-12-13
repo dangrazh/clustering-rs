@@ -280,6 +280,7 @@ pub(super) fn handles(path: &str) -> bool {
             "/review/mutate",
             "/session/save",
             "/incidents/export",
+            "/restructure",
         ]
         .iter()
         .any(|suffix| path.ends_with(suffix))
@@ -291,6 +292,49 @@ async fn body(request: Request<Incoming>, limit: usize) -> Result<Bytes> {
         .map_err(|e| anyhow::anyhow!("Cannot read upload: {e}"))?
         .to_bytes())
 }
+/// A merge or new cluster, as recorded in the analysis's audit trail.
+pub(super) struct Restructured {
+    pub plan: crate::restructure::Plan,
+    pub kind: &'static str,
+    pub before: serde_json::Value,
+    pub after: serde_json::Value,
+}
+
+/// An analysis after a merge or a new cluster, with its review data, reviewers and dashboard
+/// summaries moved along (see `crate::restructure`). Used for jobs and saved analyses alike.
+pub(super) fn restructured(
+    run: &AnalysisRun,
+    review: &ReviewData,
+    meta: &crate::storage::PortableMeta,
+    change: &crate::restructure::Change,
+    style: crate::labels::LabelStyle,
+) -> Result<(AnalysisRun, ReviewData, crate::storage::PortableMeta, Restructured)> {
+    use crate::restructure::{apply_to_annotations, apply_to_reviewers, restructure, Change};
+    let (next, plan) = restructure(run, change, style)?;
+    let mut next_review = review.clone();
+    next_review.annotations = apply_to_annotations(&review.annotations, &plan);
+    next_review.fingerprint = session::fingerprint(&next)?;
+    next_review.annotations.validate(&next)?;
+    let mut next_meta = meta.clone();
+    next_meta.reviewers = apply_to_reviewers(&meta.reviewers, &plan);
+    next_meta.summaries = crate::storage::Store::entity_summaries(&next);
+    let title = |id: usize| {
+        let cluster = run.clusters.iter().find(|c| c.id.0 == id);
+        let generated = cluster.map(|c| c.label.as_str()).unwrap_or("");
+        format!("{} {}", crate::model::ClusterId(id), review.annotations.label(&id.to_string(), generated))
+    };
+    let (kind, before, label) = match change {
+        Change::Merge { target, others, label } => (
+            "mergeClusters",
+            serde_json::json!(std::iter::once(target).chain(others).map(|id| title(*id)).collect::<Vec<_>>()),
+            label,
+        ),
+        Change::Create { rows, label } => ("createCluster", serde_json::json!(format!("{} records", rows.len())), label),
+    };
+    let after = serde_json::json!(format!("{} {}", plan.cluster, label.trim()));
+    Ok((next, next_review, next_meta, Restructured { plan, kind, before, after }))
+}
+
 pub(super) fn find_job(state: &WebState, id: &str) -> Result<Arc<Mutex<AnalysisJob>>> {
     state
         .inner
@@ -476,6 +520,58 @@ pub(super) async fn route(
                 &locked.imported_comments,
                 &locked.metadata.reviewers,
             )
+        }
+        "restructure" => {
+            #[derive(Deserialize)]
+            struct Restructure {
+                revision: u64,
+                change: crate::restructure::Change,
+            }
+            let payload: Restructure = serde_json::from_slice(&body(request, 16 * 1024 * 1024).await?)?;
+            // A result unloaded to save memory is read back from its artifact.
+            let job = super::jobs_runtime::prepare(&state, id).await?;
+            {
+                let mut locked = job.lock().expect("job state poisoned");
+                anyhow::ensure!(
+                    !locked.central && !locked.publishing,
+                    "Analysis is being centrally saved. Retry shortly."
+                );
+                if locked.review.as_ref().map(|r| r.annotations.revision) != Some(payload.revision) {
+                    return Ok(json_error(
+                        StatusCode::CONFLICT,
+                        "Review data changed. Reload review data and retry.",
+                    ));
+                }
+                // Holds off review edits, which would be lost, until the new clusters are in place.
+                locked.publishing = true;
+            }
+            let outcome = async {
+                let (run, review, view) = snapshot(&job)?;
+                let (meta, owner) = {
+                    let locked = job.lock().expect("job state poisoned");
+                    (locked.metadata.clone(), locked.owner.clone())
+                };
+                let style = state.inner.config.label_style;
+                let (next, review, meta, entry) = tokio::task::spawn_blocking(move || {
+                    restructured(&run, &review, &meta, &payload.change, style)
+                })
+                .await??;
+                let next = Arc::new(next);
+                let artifact = state
+                    .inner
+                    .artifacts
+                    .publish(next.clone(), review.clone(), view, meta.clone())
+                    .await?;
+                crate::jobs::replace_artifact(&state.inner.store, id, &owner, &artifact).await?;
+                let mut locked = job.lock().expect("job state poisoned");
+                locked.result = Some(next);
+                locked.review = Some(review);
+                locked.metadata = meta;
+                Ok::<_, anyhow::Error>(entry.plan.cluster_key())
+            }
+            .await;
+            job.lock().expect("job state poisoned").publishing = false;
+            json_response(StatusCode::OK, &serde_json::json!({ "cluster": outcome? }))
         }
         "session/save" => {
             let mut view: ViewState =

@@ -512,6 +512,51 @@ pub(super) async fn route(
             }
             json_response(StatusCode::OK, &json!({"changed":changed,"version":outcome["version"]}))
         }
+        (Method::POST, "restructure") => {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct Restructure {
+                command_id: String,
+                expected: u64,
+                change: crate::restructure::Change,
+            }
+            let payload: Restructure = body(request).await?;
+            let admin = state.role == crate::auth::Role::SysAdmin;
+            // Fail fast before the expensive part; the store checks again when it commits.
+            let info = store.check_restructure(&user, admin, aid, payload.expected).await?;
+            let loaded = state.inner.artifacts.load(&info.artifact).await?;
+            let style = state.inner.config.label_style;
+            let change = payload.change;
+            let view = loaded.view.clone();
+            let (run, review, meta, entry) = tokio::task::spawn_blocking(move || {
+                super::review_api::restructured(&loaded.run, &loaded.review, &loaded.metadata, &change, style)
+            })
+            .await??;
+            let plan = entry.plan.clone();
+            let artifact = state
+                .inner
+                .artifacts
+                .publish(Arc::new(run), review.clone(), view, meta.clone())
+                .await?;
+            let outcome = store
+                .restructure(
+                    &user,
+                    admin,
+                    aid,
+                    &payload.command_id,
+                    payload.expected,
+                    &artifact,
+                    &review.fingerprint,
+                    &meta.summaries,
+                    &plan,
+                    (entry.kind, entry.before, entry.after),
+                )
+                .await?;
+            if let Some(name) = outcome["replaced"].as_str() {
+                state.inner.artifacts.remove(name).await?;
+            }
+            json_response(StatusCode::OK, &outcome)
+        }
         (Method::POST, "presence") => {
             let heartbeat: Heartbeat = body(request).await?;
             uuid::Uuid::parse_str(&heartbeat.view_id)?;

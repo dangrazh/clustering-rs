@@ -140,6 +140,33 @@ pub fn cluster_incidents(
     clusters
 }
 
+/// Themes of a cluster made by hand from `rows` (source rows of processed incidents), found
+/// the way the analysis finds them for its own clusters: term weights come from every
+/// incident in `records`, and the themes are the tighter groups at the theme threshold.
+pub fn themes_of(
+    records: &[IncidentRecord],
+    rows: &[RowIndex],
+    cluster_id: ClusterId,
+    settings: &RunSettings,
+    labeler: &Labeler,
+) -> Vec<Subgroup> {
+    let (features, term_index) = extract_features(records, None);
+    let index = SimilarityIndex::new(&features, &term_index, settings.minimum_cluster_size, None);
+    drop(features);
+    drop(term_index);
+    let position = index
+        .rows
+        .iter()
+        .enumerate()
+        .map(|(document, row)| (*row, document as u32))
+        .collect::<HashMap<_, _>>();
+    let mut members = rows.iter().filter_map(|row| position.get(row).copied()).collect::<Vec<_>>();
+    members.sort_unstable();
+    let rows = index.rows_of(&members);
+    let profile = labeler.profile(&rows);
+    build_subgroups(cluster_id, &members, &rows, &index, settings, labeler, &profile)
+}
+
 pub fn unclustered_rows(
     records: &[IncidentRecord],
     clusters: &[Cluster],

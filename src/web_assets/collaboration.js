@@ -5,7 +5,7 @@ import { initializeDashboard } from "./dashboard.js";
 import { initializeCatalog, closeDeletedAnalysis } from "./catalog.js";
 import { state } from "./state.js";
 import { request,fetchReview,fetchResult } from "./api.js";
-import { loadResult,renderResults } from "./results.js";
+import { loadResult,renderResults,reloadAfterRestructure } from "./results.js";
 import { applyReviewResponse,renderSaveStatus,refreshWorkflow } from "./workflow.js";
 import { captureView } from "./view-state.js";
 import { listenForProgress } from "./analysis.js";
@@ -67,7 +67,7 @@ export async function initializeCollaboration(){
     // (maintenance or an ended sign-in), so retry those here.
     events.onerror=()=>{window.dispatchEvent(new Event("live-disconnected"));if(events.readyState===EventSource.CLOSED&&!retry)retry=setTimeout(()=>{retry=null;connect();},5000);};
   }
-  function handleChange(event){const data=JSON.parse(event.data);window.dispatchEvent(new CustomEvent("app-change",{detail:data}));if(data.resourceKind!=="analysis")return;if(data.change?.kind==="deleteAnalysis"&&data.analysisId&&data.analysisId===state.analysisId){closeDeletedAnalysis(data.change.name);return;}if(data.change?.kind==="regenerateTitles"&&data.analysisId&&data.analysisId===state.analysisId){applyRegeneratedTitles(data.analysisId,data.change).catch(()=>{});return;}if(data.analysisId&&data.analysisId===state.analysisId)refreshShared().catch(()=>{});}
+  function handleChange(event){const data=JSON.parse(event.data);window.dispatchEvent(new CustomEvent("app-change",{detail:data}));if(data.resourceKind==="series"&&state.analysisId){refreshShared().catch(()=>{});return;}if(data.resourceKind!=="analysis")return;if(data.change?.kind==="deleteAnalysis"&&data.analysisId&&data.analysisId===state.analysisId){closeDeletedAnalysis(data.change.name);return;}if(data.change?.kind==="regenerateTitles"&&data.analysisId&&data.analysisId===state.analysisId){applyRegeneratedTitles(data.analysisId,data.change).catch(()=>{});return;}if(data.change?.kind==="restructure"&&data.analysisId&&data.analysisId===state.analysisId){applyRestructure(data.change).catch(()=>{});return;}if(data.analysisId&&data.analysisId===state.analysisId)refreshShared().catch(()=>{});}
   connect();
   window.addEventListener("shared-save-state",renderSaveStatus);
   const presence=document.createElement("span");presence.id="analysisPresence";bar.append(presence);
@@ -128,6 +128,14 @@ async function applyRegeneratedTitles(aid,change){
   }
   renderResults(true);
   if(change.byId!==state.user?.id)await noticeDialog(`${change.by} regenerated the cluster and theme titles of this analysis. Renamed titles were kept.`);
+}
+// Someone else merged or created clusters: read the analysis again, keeping this person's view
+// where the clusters still exist. Whoever made the change reloads on their own.
+async function applyRestructure(change){
+  if(change.byId===state.user?.id)return;
+  await reloadAfterRestructure();
+  const what=change.action==="mergeClusters"?"merged clusters into":"created";
+  await noticeDialog(`${change.by} ${what} cluster C${String(change.cluster).padStart(4,"0")} in this analysis. The clusters were reloaded.`);
 }
 let openGeneration=0;
 export async function openAnalysis(aid){

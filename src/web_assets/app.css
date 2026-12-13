@@ -1215,6 +1215,14 @@ footer {
 .row-menu [role=menuitem] { display: flex; width: 100%; align-items: baseline; justify-content: space-between; gap: 12px; min-height: 30px; padding: 5px 10px; border: 0; border-radius: 4px; background: transparent; text-align: left; font-size: var(--text-sm); }
 .row-menu [role=menuitem]:hover:not([aria-disabled=true]), .row-menu [role=menuitem]:focus-visible { background: var(--active); outline: none; }
 .row-menu [role=menuitem][aria-disabled=true] { color: var(--muted); cursor: default; }
+.row-menu-separator { height: 1px; margin: 4px 6px; background: var(--line); }
+/* Clusters marked with "Select for merge": an accent bar and tint, and a notice above the tree. */
+.tree-row.merge-selected { box-shadow: inset 4px 0 0 var(--accent); background: color-mix(in srgb, var(--accent) 8%, transparent); }
+.merge-notice { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 8px; border-bottom: 1px solid var(--line); background: color-mix(in srgb, var(--accent) 8%, var(--panel)); font-size: var(--text-sm); }
+.merge-notice button { min-height: 26px; padding: 2px 10px; }
+.visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.dialog-error { margin: 0; color: var(--danger); font-size: var(--text-sm); }
+.dialog-error:empty { display: none; }
 .row-menu small { color: var(--muted); font-size: var(--text-xs); font-style: italic; }
 .context-parent .cluster-item { font-style: italic; }
 .review-comment, .history-event { padding: 10px 0; border-bottom: 1px solid var(--line); }

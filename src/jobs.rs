@@ -241,6 +241,21 @@ pub async fn change(
     }
     Ok(changed)
 }
+/// Points a finished job at a new artifact, after its clusters were merged or created by
+/// hand. The old artifact is removed with the other unreferenced ones.
+pub async fn replace_artifact(store: &Store, jid: &str, owner: &str, artifact: &str) -> Result<()> {
+    anyhow::ensure!(!artifact.contains('/') && !artifact.contains('\\'), "Invalid artifact name");
+    let _m = store.maintenance.read().await;
+    let lock = store.lock(&format!("job:{jid}"));
+    let _g = lock.write().await;
+    let _p = store.writers.acquire().await?;
+    let c = store.connect().await?;
+    let changed = c
+        .execute("UPDATE jobs SET artifact=? WHERE id=? AND owner=? AND state='finished'", params![artifact, jid, owner])
+        .await?;
+    anyhow::ensure!(changed == 1, "Job not found.");
+    Ok(())
+}
 pub async fn list_all(store: &Store) -> Result<Vec<Job>> {
     let c = store.connect().await?;
     let mut rows=c.query("SELECT id,owner,state,input,artifact,metadata,created,expires,error FROM jobs WHERE expires IS NULL OR expires>? ORDER BY created DESC LIMIT 5000",[now()]).await?;

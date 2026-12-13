@@ -905,3 +905,69 @@ async fn assigned_work_matches_the_full_scan() -> Result<()> {
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn merged_clusters_move_their_review_data_to_the_new_cluster() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let s = Store::open(dir.path(), 4).await?;
+    let alice = s.user("fixture:alice", "Alice", "alice@example.invalid").await?;
+    let bob = s.user("fixture:bob", "Bob", "bob@example.invalid").await?;
+    let mut annotations = Annotations::default();
+    for key in ["1", "2"] {
+        annotations.entries.insert(key.into(), Annotation { workflow: Some(Workflow::default()), ..Default::default() });
+    }
+    for key in ["1:1", "2:1"] {
+        annotations.entries.insert(key.into(), Annotation::default());
+    }
+    let review = ReviewData { analysis_id: id(), fingerprint: "before".into(), annotations };
+    let aid = s
+        .create(&alice, &id(), "Merge fixture", "fixture.icas", InitialReview { review: &review, view: &ViewState::default(), metadata: &PortableMeta::default() })
+        .await?;
+    s.command(aid.clone(), alice.clone(), command("1", json!({"type":"addComment","text":"On cluster 1"}), 0)).await?;
+    s.command(aid.clone(), alice.clone(), command("2:1", json!({"type":"addComment","text":"On theme 2.1"}), 0)).await?;
+    let mut assign = command("2:1", json!({"type":"assign","assignments":{"smeEmail":"sme@example.invalid"}}), 0);
+    assign.parent_version = Some(0);
+    s.command(aid.clone(), alice.clone(), assign).await?;
+    s.command(aid.clone(), alice.clone(), command("2:1", json!({"type":"reviewer","userId":bob.id}), 0)).await?;
+    s.command(aid.clone(), alice.clone(), command("1", json!({"type":"reviewer","userId":alice.id}), 0)).await?;
+
+    // Cluster 1 joins cluster 2 as cluster 3: theme 2:1 becomes 3:1 and 1:1 becomes 3:2.
+    let plan = crate::restructure::Plan {
+        cluster: crate::model::ClusterId(3),
+        moved: vec![("2:1".into(), "3:1".into()), ("1:1".into(), "3:2".into())],
+        comments_from: vec!["2".into(), "1".into()],
+        removed: vec!["2".into(), "1".into()],
+        added: vec!["3".into()],
+    };
+    let entry = || ("mergeClusters", json!(["C0002", "C0001"]), json!("C0003 Merged"));
+    assert!(matches!(
+        s.restructure(&bob, false, &aid, &id(), 0, "next.icas", "after", &[], &plan, entry()).await.unwrap_err().downcast_ref::<AppError>(),
+        Some(AppError::Forbidden)
+    ));
+    let command_id = id();
+    let outcome = s.restructure(&alice, false, &aid, &command_id, 0, "next.icas", "after", &[], &plan, entry()).await?;
+    assert_eq!(outcome["version"], 1);
+    assert_eq!(outcome["cluster"], "3");
+    // A retried command gets the same answer; an outdated version is refused.
+    assert_eq!(s.restructure(&alice, false, &aid, &command_id, 0, "next.icas", "after", &[], &plan, entry()).await?, outcome);
+    assert!(s.restructure(&alice, false, &aid, &id(), 0, "other.icas", "after", &[], &plan, entry()).await.is_err());
+
+    let snapshot = s.review(&aid, &alice).await?;
+    assert_eq!(snapshot["analysis"]["fingerprint"], "after");
+    assert_eq!(snapshot["analysis"]["artifact"], "next.icas");
+    let annotations: Annotations = serde_json::from_value(snapshot["review"]["annotations"].clone())?;
+    assert_eq!(annotations.entries.keys().collect::<Vec<_>>(), vec!["3", "3:1", "3:2"]);
+    assert_eq!(annotations.entries["3"].workflow, Some(Workflow::default()));
+    assert_eq!(annotations.entries["3"].comments.iter().map(|c| c.text.as_str()).collect::<Vec<_>>(), vec!["On cluster 1"]);
+    let theme = &annotations.entries["3:1"];
+    assert_eq!(theme.comments.iter().map(|c| c.text.as_str()).collect::<Vec<_>>(), vec!["On theme 2.1"]);
+    assert!(theme.workflow.is_some(), "the theme keeps its own workflow");
+    assert!(!theme.history.is_empty() && theme.history.iter().all(|event| event.target == "3:1"));
+    assert!(snapshot["commentAccess"].as_object().unwrap().values().all(|access| access["canEdit"] == true));
+    assert_eq!(snapshot["reviewers"]["3:1"]["value"]["userId"], bob.id);
+    assert!(snapshot["reviewers"]["3"]["value"]["userId"].is_null(), "the new cluster has no reviewer yet");
+    assert!(snapshot["reviewers"].get("1").is_none());
+    let audit = snapshot["audit"].as_array().unwrap();
+    assert!(audit.iter().any(|event| event["action"] == "mergeClusters" && event["entity"] == "3"));
+    Ok(())
+}
