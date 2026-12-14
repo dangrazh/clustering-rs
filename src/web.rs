@@ -78,7 +78,12 @@ struct StoredSource {
     path: PathBuf,
     worksheets: Vec<String>,
     source: SourceTable,
+    /// Set for a re-analysis of some records: the job made from it is kept this many days.
+    retention_days: Option<u32>,
 }
+
+/// A job re-analysing records of another analysis is kept one day, unless saved centrally.
+const REANALYSIS_RETENTION_DAYS: u32 = 1;
 
 struct AnalysisJob {
     owner: String,
@@ -389,6 +394,7 @@ async fn handle(request: Request<Incoming>, mut state: WebState) -> Result<Respo
                 "/save-central",
                 "/worksheet",
                 "/regenerate-titles",
+                "/reanalyze",
             ]
             .iter()
             .any(|suffix| path.ends_with(suffix))
@@ -545,6 +551,9 @@ async fn handle(request: Request<Incoming>, mut state: WebState) -> Result<Respo
         (Method::GET, path) if path.starts_with("/api/jobs/") && path.ends_with("/result") => {
             result_endpoint(path, state).await
         }
+        (Method::POST, path) if path.starts_with("/api/jobs/") && path.ends_with("/reanalyze") => {
+            reanalyze_endpoint(path, request, state).await
+        }
         (Method::POST, path) if path.starts_with("/api/jobs/") && path.ends_with("/rows") => {
             rows_endpoint(path, request, state).await
         }
@@ -622,24 +631,110 @@ async fn import_endpoint(request: Request<Incoming>, state: WebState) -> Result<
         path,
         worksheets,
         source,
+        retention_days: None,
     };
     let response = source_response(&source_id, &stored);
-    {
-        let mut sources = state.inner.sources.lock().unwrap();
-        sources.retain(|_, s| s.owner != stored.owner);
-        anyhow::ensure!(
-            sources.len() < 50,
-            "Too many active source uploads. Retry later."
-        );
-    }
-    state
-        .inner
-        .sources
-        .lock()
-        .expect("source state poisoned")
-        .insert(source_id, stored);
-
+    keep_source(&state, source_id, stored)?;
     json_response(StatusCode::OK, &response)
+}
+
+/// Keeps one source per user (the latest) until an analysis is started from it.
+fn keep_source(state: &WebState, source_id: String, stored: StoredSource) -> Result<()> {
+    let mut sources = state.inner.sources.lock().expect("source state poisoned");
+    sources.retain(|_, s| s.owner != stored.owner);
+    anyhow::ensure!(
+        sources.len() < 50,
+        "Too many active source uploads. Retry later."
+    );
+    sources.insert(source_id, stored);
+    Ok(())
+}
+
+#[derive(Deserialize)]
+struct ReanalyzeRequest {
+    rows: Vec<usize>,
+}
+
+/// "Re-analyze": the records shown in the details table become the source of a new
+/// analysis, with the mapping, settings and column types of `run`; `name` (of the analysis
+/// or its file) names the new source. The browser continues on the Analysis step, so the
+/// settings can be changed before starting.
+async fn stage_reanalysis(
+    state: &WebState,
+    run: Arc<AnalysisRun>,
+    name: Option<&str>,
+    request: Request<Incoming>,
+) -> Result<Response<BoxBody>> {
+    let owner = state.user.as_ref().context("Sign in required")?.id.clone();
+    let body = http_body_util::Limited::new(request.into_body(), 16 * 1024 * 1024)
+        .collect()
+        .await
+        .map_err(|e| anyhow::anyhow!("Request too large or incomplete: {e}"))?
+        .to_bytes();
+    let payload: ReanalyzeRequest = serde_json::from_slice(&body)?;
+    let rows: BTreeSet<usize> = payload.rows.into_iter().collect();
+    anyhow::ensure!(!rows.is_empty(), "No records are shown to re-analyze.");
+    anyhow::ensure!(
+        rows.last().is_some_and(|&last| last < run.source.rows.len()),
+        "A record is not part of this analysis."
+    );
+    let file_name = match name.map(str::trim).filter(|n| !n.is_empty()) {
+        Some(name) => format!("Re-analysis of {}", name.replace(['/', '\\'], "-")),
+        None => format!("Re-analysis of {} records", rows.len()),
+    };
+    let source = SourceTable {
+        source_path: None,
+        worksheet_name: None,
+        headers: run.source.headers.clone(),
+        rows: rows.iter().map(|&row| run.source.rows[row].clone()).collect(),
+    };
+    let stored = StoredSource {
+        owner,
+        file_name,
+        path: PathBuf::new(),
+        worksheets: Vec::new(),
+        source,
+        retention_days: Some(REANALYSIS_RETENTION_DAYS),
+    };
+    let source_id = state.next_id("source");
+    let mut response = serde_json::to_value(source_response(&source_id, &stored))?;
+    if run.column_types.len() == run.source.headers.len() {
+        response["columnTypes"] = serde_json::to_value(&run.column_types)?;
+    }
+    response["mapping"] = serde_json::to_value(&run.mapping)?;
+    // The run's terms include the configured ones, added again when the analysis starts.
+    let mut settings = run.settings.clone();
+    settings.label_terms = own_label_terms(&state.inner.config.label_terms, &settings.label_terms);
+    response["settings"] = serde_json::to_value(&settings)?;
+    response["retentionDays"] = REANALYSIS_RETENTION_DAYS.into();
+    keep_source(state, source_id, stored)?;
+    json_response(StatusCode::OK, &response)
+}
+
+async fn reanalyze_endpoint(path: &str, request: Request<Incoming>, state: WebState) -> Result<Response<BoxBody>> {
+    let job_id = path
+        .trim_start_matches("/api/jobs/")
+        .trim_end_matches("/reanalyze")
+        .trim_end_matches('/');
+    let run = review_api::find_job(&state, job_id)?
+        .lock()
+        .expect("job state poisoned")
+        .result
+        .clone()
+        .context("Analysis result is not ready.")?;
+    // The file the job analysed, as recorded with the job or in the run.
+    let recorded = crate::jobs::get(&state.inner.store, job_id)
+        .await
+        .ok()
+        .and_then(|job| job.metadata["summary"]["sourceFileName"].as_str().map(str::to_owned));
+    let name = recorded.or_else(|| {
+        run.source
+            .source_path
+            .as_ref()
+            .and_then(|p| p.file_name())
+            .map(|n| n.to_string_lossy().into_owned())
+    });
+    stage_reanalysis(&state, run, name.as_deref(), request).await
 }
 
 async fn worksheet_endpoint(uri: &http::Uri, state: WebState) -> Result<Response<BoxBody>> {
@@ -685,7 +780,7 @@ async fn start_analysis_endpoint(
         .map_err(|e| anyhow::anyhow!("Request too large or incomplete: {e}"))?
         .to_bytes();
     let mut payload: StartAnalysisRequest = serde_json::from_slice(&body)?;
-    let source = {
+    let (source, retention_days) = {
         let sources = state.inner.sources.lock().expect("source state poisoned");
         sources
             .get(&payload.source_id)
@@ -699,7 +794,7 @@ async fn start_analysis_endpoint(
                         .next()
                         .unwrap_or(&stored.file_name),
                 ));
-                source
+                (source, stored.retention_days)
             })
             .context("source not found")?
     };
@@ -719,6 +814,7 @@ async fn start_analysis_endpoint(
             mapping: payload.mapping,
             settings: payload.settings,
             label_style: state.inner.config.label_style,
+            retention_days,
         },
     )
     .await?;
@@ -755,6 +851,21 @@ fn merge_label_term_policy(system: &LabelTermPolicy, run: &LabelTermPolicy) -> L
         boosted: merge_terms(&system.boosted, &run.boosted),
         suppressed: merge_terms(&system.suppressed, &run.suppressed),
         excluded: merge_terms(&system.excluded, &run.excluded),
+    }
+}
+
+/// The terms of `run` that are not in the configured policy (the inverse of the merge).
+fn own_label_terms(system: &LabelTermPolicy, run: &LabelTermPolicy) -> LabelTermPolicy {
+    let own = |system: &[String], run: &[String]| {
+        run.iter()
+            .filter(|term| !system.iter().any(|s| s.trim() == term.trim()))
+            .cloned()
+            .collect()
+    };
+    LabelTermPolicy {
+        boosted: own(&system.boosted, &run.boosted),
+        suppressed: own(&system.suppressed, &run.suppressed),
+        excluded: own(&system.excluded, &run.excluded),
     }
 }
 

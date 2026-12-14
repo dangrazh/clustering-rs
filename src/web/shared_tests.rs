@@ -452,6 +452,7 @@ async fn supervised_child_publishes_reopenable_result() -> Result<()> {
             mapping: run.mapping,
             settings: run.settings,
             label_style: Default::default(),
+            retention_days: None,
         },
     )
     .await?;
@@ -819,6 +820,25 @@ async fn regenerating_titles_keeps_renames_and_respects_owners_and_series() -> R
     assert_eq!(review["series"], "Monthly");
     let review: Value = client.get(url(&aid, "review")).header("Cookie", format!("app_session={alice}")).send().await?.error_for_status()?.json().await?;
     assert!(review["series"].is_null());
+
+    // Re-analyze: chosen records become a new source with the same mapping and settings,
+    // and the job started from it is kept one day.
+    let target = url(&member, "reanalyze");
+    let reanalyze = |rows: Value| post(&client, &target, &alice, &a.csrf, json!({"rows":rows}));
+    let source: Value = reanalyze(json!([2, 0, 2])).await?.error_for_status()?.json().await?;
+    assert_eq!(source["fileName"], "Re-analysis of Series member");
+    assert_eq!(source["rowCount"], 2);
+    assert_eq!(source["retentionDays"], 1);
+    let original = fixtures::run(20);
+    assert_eq!(source["previewRows"][0], json!(original.source.rows[0]));
+    assert_eq!(source["previewRows"][1], json!(original.source.rows[2]));
+    assert_eq!(source["mapping"], serde_json::to_value(&original.mapping)?);
+    assert!(!reanalyze(json!([])).await?.status().is_success());
+    assert!(!reanalyze(json!([20])).await?.status().is_success());
+    let started: Value = post(&client, &format!("{base}/api/analyze"), &alice, &a.csrf, json!({"sourceId":source["sourceId"],"mapping":source["mapping"],"settings":source["settings"],"columnTypes":source["columnTypes"]})).await?.error_for_status()?.json().await?;
+    let job = crate::jobs::get(&state.inner.store, started["jobId"].as_str().unwrap()).await?;
+    assert_eq!(job.metadata["retentionDays"], 1);
+    assert_eq!(job.metadata["summary"]["sourceFileName"], "Re-analysis of Series member");
     Ok(())
 }
 

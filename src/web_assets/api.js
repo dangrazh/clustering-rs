@@ -79,6 +79,16 @@ export async function startAnalysisJob(sourceId, mapping, settings) {
   return jsonOrThrow(response);
 }
 
+// "Re-analyze": the given records become the source of a new analysis (see stage_reanalysis).
+export async function reanalyzeSource(rows) {
+  const response = await fetch(`/api/jobs/${state.jobId}/reanalyze`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ rows }),
+  });
+  return jsonOrThrow(response);
+}
+
 export function openProgressStream(jobId) {
   return new EventSource(`/api/jobs/${jobId}/events`);
 }

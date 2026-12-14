@@ -695,6 +695,13 @@ pub(super) async fn route(
             .await??;
             excel_response(bytes, "cluster_view.xlsx")
         }
+        (Method::POST, "reanalyze") => {
+            let info = store.analysis(aid).await?;
+            let artifact = state.inner.artifacts.load(&info.artifact).await?;
+            let mut run = (*artifact.run).clone();
+            run.column_types = store.column_types(aid, &run).await?;
+            super::stage_reanalysis(&state, Arc::new(run), Some(&info.name), request).await
+        }
         (Method::POST, "pivot" | "pivot/export") => {
             let streaming = operation == "pivot"
                 && request

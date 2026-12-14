@@ -866,6 +866,7 @@ mod tests {
                 mapping: run.mapping,
                 settings: run.settings,
                 label_style: Default::default(),
+                retention_days: None,
             },
         )
         .await?;

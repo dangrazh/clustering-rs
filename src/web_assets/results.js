@@ -2,14 +2,17 @@ import {editColumnTypes} from "./columns.js";
 import { reviewerRows, reviewerLabel, bindReviewerFilter } from "./reviewers.js";
 import { captureView, restoreView, labelMatches, clearResultsFilters } from "./view-state.js";
 import { bindWorkflow, openWorkflow, renderWorkflow, renderSaveStatus, applyReviewResponse, effectiveWorkflow, selectionKey, statusLabels, stateMatches, workflowRows, displayLabel } from "./workflow.js";
-import { exportClusterViewExcel, exportExcel, exportPivotExcel, fetchPivot, fetchResult, fetchRows, restoreSession, fetchReview, saveSession } from "./api.js";
+import { exportClusterViewExcel, exportExcel, exportPivotExcel, fetchPivot, fetchResult, fetchRows, reanalyzeSource, restoreSession, fetchReview, saveSession } from "./api.js";
 import { state } from "./state.js";
-import { hideOverlay, setStatus, showBusy, showError, showStep, statsHtml } from "./ui.js";
+import { askDialog, hideOverlay, setStatus, showBusy, showError, showStep, statsHtml } from "./ui.js";
 import { clusterId, clusterKey, escapeHtml, sameSelection } from "./utils.js";
 import { activeFilterValues, compareDetailValues, detailCellValue, detailFilterLabel, detailFilterSummary, isDetailFilterActive } from "./filter-values.js";
 import { createPivot, modelOver, movePivotField as movePivotLayout, pivotCellFilters as cellFilters, pivotView as pivotViewOf } from "./pivot.js";
 import { openInvolvedPeople, openQuickAnalysis, closeRowDialogs } from "./row-dialogs.js";
 import { newClusterDialog, restructureRefusal } from "./cluster-edit.js";
+import { acceptSource } from "./source.js";
+import { renderMapping } from "./mapping.js";
+import { syncSettings } from "./analysis.js";
 
 export function bindResultsEvents() {
   document.getElementById("editColumnTypes").onclick=()=>editColumnTypes(snapshot=>{applyReviewResponse(snapshot);renderResults();});
@@ -58,6 +61,7 @@ export function bindResultsEvents() {
 
   document.getElementById("quickAnalysisResults").addEventListener("click", openResultsQuickAnalysis);
   document.getElementById("createCluster").addEventListener("click", createCluster);
+  document.getElementById("reanalyze").addEventListener("click", reanalyzeRecords);
 
   document.getElementById("clearDrilldown").addEventListener("click", () => {
     clearDetailDrilldown();
@@ -181,6 +185,7 @@ export function renderResults(preserveEditor = false) {
   renderClusterList();
   renderDetailRows();
   syncCreateCluster();
+  syncReanalyze();
   if (!preserveEditor) renderWorkflow(() => renderResults());
 }
 
@@ -758,6 +763,67 @@ async function createCluster() {
     change: { kind: "create", rows },
   });
   if (result) await reloadAfterRestructure(result.cluster);
+}
+
+// "Re-analyze": the records of the details table (all pages, with its filters) become the
+// source of a new analysis with this analysis's mapping and settings. The browser moves to
+// the Analysis step, where the settings can be changed before starting. The job is kept one
+// day unless its result is saved centrally.
+async function reanalyzeRecords() {
+  if (!state.analysis || state.role === "Read Only User") return;
+  const button = document.getElementById("reanalyze");
+  button.disabled = true;
+  try {
+    await ensureRowData();
+  } catch (error) {
+    reportRowError(error);
+    return;
+  } finally {
+    syncReanalyze();
+  }
+  const rows = visibleDetailRowIndices();
+  if (!rows.length) {
+    setStatus("No records are shown to re-analyze.", true);
+    return;
+  }
+  const unsaved = state.analysisId ? "" : " The current result is not saved centrally; it stays available under your jobs for its retention period.";
+  const confirmed = await askDialog(
+    "Re-analyze records",
+    `The ${rows.length.toLocaleString()} records shown in the details table (all pages, with the current filters) become the source of a new analysis, ` +
+      `with the same field mapping and settings, which you can change before starting it. ` +
+      `The new job and its data are kept for 1 day; save the result centrally to keep it like any other analysis.${unsaved}`,
+    { confirmLabel: "Re-analyze" },
+  );
+  if (!confirmed) return;
+  let source;
+  try {
+    source = await reanalyzeSource(rows);
+  } catch (error) {
+    setStatus(error.message, true);
+    showError("Re-analysis failed", error.message);
+    return;
+  }
+  closeRowDialogs();
+  Object.assign(state, {
+    analysisId: null, shared: null, selection: null,
+    detailDrilldownRowIndices: null, detailDrilldownLabel: "",
+    selectedPivotRowIndices: null, selectedPivotRowLabel: "",
+  });
+  state.mergeSelection?.clear();
+  acceptSource(source);
+  state.mapping = source.mapping;
+  state.settings = source.settings;
+  renderMapping();
+  syncSettings();
+  showStep("analysis");
+  setStatus(`Ready to re-analyze ${source.rowCount.toLocaleString()} records with the same mapping and settings. Change the settings if needed, then choose Start Analysis. The job is kept for ${source.retentionDays} day unless saved centrally.`);
+}
+function syncReanalyze() {
+  const button = document.getElementById("reanalyze");
+  if (!button) return;
+  const readOnly = state.role === "Read Only User";
+  button.disabled = readOnly;
+  button.title = readOnly ? "Read-only users cannot start analyses" : "Start a new analysis of the records of the details table, with its filters";
 }
 
 // After the clusters changed: the analysis is read again, with the view kept but filters

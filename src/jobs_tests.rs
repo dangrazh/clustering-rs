@@ -10,6 +10,7 @@ fn input() -> Input {
         mapping: run.mapping,
         settings: run.settings,
         label_style: Default::default(),
+        retention_days: None,
     }
 }
 #[tokio::test]
@@ -69,5 +70,27 @@ fn worker_output_reopens_with_immutable_membership() -> Result<()> {
     let session = session::decode_session(&std::fs::read(output)?)?;
     assert_eq!(session.run.source.rows.len(), 12);
     session.review.validate(&session.run)?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_shorter_retention_applies_when_the_job_ends() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(dir.path(), 4).await?;
+    let alice = store.user("fixture:alice", "Alice", "alice@example.invalid").await?;
+    let short = enqueue(&store, &alice, Input { retention_days: Some(1), ..input() }).await?;
+    let normal = enqueue(&store, &alice, input()).await?;
+    assert_eq!(get(&store, &short).await?.metadata["retentionDays"], 1);
+    for jid in [&short, &normal] {
+        assert!(change(&store, jid, "queued", "running", None, None).await?);
+        assert!(change(&store, jid, "running", "finished", Some("artifact"), None).await?);
+    }
+    let left = |jid: &String| {
+        let store = &store;
+        let jid = jid.clone();
+        async move { Ok::<_, anyhow::Error>(get(store, &jid).await?.expires.unwrap() - crate::storage::now()) }
+    };
+    assert!((86_000..=86_400).contains(&left(&short).await?));
+    assert!(left(&normal).await? > 6 * 86_400);
     Ok(())
 }

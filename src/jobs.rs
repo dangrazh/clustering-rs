@@ -67,6 +67,10 @@ pub struct Input {
     /// From the application configuration; older queued inputs use the default.
     #[serde(default)]
     pub label_style: crate::labels::LabelStyle,
+    /// Days a finished job is kept, when shorter than the configured retention (a
+    /// re-analysis of some records is kept one day). Saving it centrally keeps it for good.
+    #[serde(default)]
+    pub retention_days: Option<u32>,
 }
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -89,7 +93,10 @@ fn announce(store: &Store, owner: &str, jid: &str, state: &str) {
     );
 }
 pub async fn enqueue(store: &Arc<Store>, user: &User, input: Input) -> Result<String> {
-    let metadata = serde_json::json!({"summary": source_summary(&input.source, None)});
+    let mut metadata = serde_json::json!({"summary": source_summary(&input.source, None)});
+    if let Some(days) = input.retention_days {
+        metadata["retentionDays"] = days.into();
+    }
     let job_id = format!("job-{}", id());
     let name = format!("{job_id}.json");
     let path = store.root.join("inputs").join(&name);
@@ -229,7 +236,15 @@ pub async fn change(
     let _p = store.writers.acquire().await?;
     let c = store.connect().await?;
     let expires = if matches!(to, "finished" | "failed" | "cancelled") {
-        Some(now() + retention_seconds()?)
+        let metadata = c
+            .query("SELECT metadata FROM jobs WHERE id=?", [jid])
+            .await?
+            .next()
+            .await?
+            .map(|r| r.get::<String>(0))
+            .transpose()?
+            .unwrap_or_default();
+        Some(expiry(&serde_json::from_str(&metadata).unwrap_or_default())?)
     } else {
         None
     };
@@ -279,14 +294,22 @@ pub async fn cancel(store: &Store, user: &User, admin: bool, jid: &str) -> Resul
     let _g = lock.write().await;
     let _p = store.writers.acquire().await?;
     let c = store.connect().await?;
-    ensure!(c.execute("UPDATE jobs SET state='cancelled',error=?,expires=? WHERE id=? AND owner=? AND state IN ('queued','running')",params![reason,now()+retention_seconds()?,jid,job.owner.clone()]).await?!=0,"Job finished before cancellation");
+    ensure!(c.execute("UPDATE jobs SET state='cancelled',error=?,expires=? WHERE id=? AND owner=? AND state IN ('queued','running')",params![reason,expiry(&job.metadata)?,jid,job.owner.clone()]).await?!=0,"Job finished before cancellation");
     announce(store, &job.owner, jid, "cancelled");
     Ok(())
 }
 pub async fn interrupted(store: &Store) -> Result<()> {
     let _p = store.writers.acquire().await?;
     let c = store.connect().await?;
-    c.execute("UPDATE jobs SET state='failed',error='Interrupted by application restart. Resubmit explicitly.',expires=? WHERE state='running'",[now()+retention_seconds()?]).await?;
+    let mut rows = c.query("SELECT id,metadata FROM jobs WHERE state='running'", ()).await?;
+    let mut running = vec![];
+    while let Some(r) = rows.next().await? {
+        running.push((r.get::<String>(0)?, r.get::<String>(1)?));
+    }
+    for (jid, metadata) in running {
+        let expires = expiry(&serde_json::from_str(&metadata).unwrap_or_default())?;
+        c.execute("UPDATE jobs SET state='failed',error='Interrupted by application restart. Resubmit explicitly.',expires=? WHERE id=? AND state='running'",params![expires,jid]).await?;
+    }
     Ok(())
 }
 pub async fn retain_import(store: &Store, user: &User, jid: &str, artifact: &str) -> Result<()> {
@@ -331,4 +354,10 @@ pub fn worker(input: &Path, output: &Path) -> Result<()> {
 
 fn retention_seconds() -> Result<i64> {
     Ok(crate::config::number("APP_JOB_RETENTION_DAYS", 7, 1, 365)? as i64 * 86400)
+}
+/// When a job that ends now expires: its own shorter retention, else the configured one.
+fn expiry(metadata: &serde_json::Value) -> Result<i64> {
+    let configured = retention_seconds()?;
+    let own = metadata["retentionDays"].as_i64().map(|days| days.max(1) * 86400);
+    Ok(now() + own.map_or(configured, |own| own.min(configured)))
 }
