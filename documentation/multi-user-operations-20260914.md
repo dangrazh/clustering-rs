@@ -16,6 +16,7 @@ The application does not have a development sign-in bypass. Without Entra config
 | --- | --- |
 | `APP_DATA_DIR` | Persistent application directory; `data` locally, `/data` in the image |
 | `CLUSTERING_WEB_BIND` | Listening socket; `127.0.0.1:8080` locally, `0.0.0.0:8080` in the image |
+| `APP_BASE_PATH` | Path prefix when a reverse proxy publishes the app below the host root, e.g. `/app/team/incident-clustering` for `https://host/app/team/incident-clustering`; empty (default) at the root. The proxy may strip the prefix or pass it on. Pages, API calls, redirects and the session cookie stay under the prefix. With Entra, `ENTRA_REDIRECT_URL` must end in `<prefix>/auth/callback`. |
 | `APP_DATABASE_WRITERS` | Active database writers, default 4; range 1–16 |
 | `APP_CACHE_MIB` | Immutable artifact cache budget, default 4096; range 64–32768 |
 | `APP_MAX_QUEUED_JOBS` | Maximum queued plus running clustering jobs, default 10; range 1–100 |

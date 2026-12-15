@@ -100,9 +100,10 @@ impl EntraConfig {
         let get = |k| std::env::var(k).with_context(|| format!("Missing {k}"));
         let redirect = get("ENTRA_REDIRECT_URL")?;
         let url = url::Url::parse(&redirect)?;
+        let callback = format!("{}/auth/callback", crate::config::base_path());
         ensure!(
-            url.scheme() == "https" && url.path() == "/auth/callback",
-            "ENTRA_REDIRECT_URL must be HTTPS with /auth/callback path"
+            url.scheme() == "https" && url.path() == callback,
+            "ENTRA_REDIRECT_URL must be HTTPS with the {callback} path"
         );
         let session_seconds = get("APP_SESSION_SECONDS")?.parse::<i64>()?;
         ensure!(
@@ -203,7 +204,7 @@ impl Auth {
         } else {
             ""
         };
-        format!("app_session={token}; Path=/; HttpOnly{secure}; SameSite=Lax; Max-Age={lifetime}")
+        format!("app_session={token}; Path={}; HttpOnly{secure}; SameSite=Lax; Max-Age={lifetime}", cookie_path())
     }
     pub async fn email_login(&self, email: &str) -> Result<String> {
         let config = self.allowlist.as_ref().ok_or(AppError::Forbidden)?;
@@ -269,7 +270,7 @@ impl Auth {
         ]);
         Ok((
             url.into(),
-            format!("login_state={state}; Path=/auth; HttpOnly; Secure; SameSite=Lax; Max-Age=600"),
+            format!("login_state={state}; Path={}/auth; HttpOnly; Secure; SameSite=Lax; Max-Age=600", crate::config::base_path()),
         ))
     }
     pub async fn callback(&self, state: &str, code: &str, cookie_state: &str) -> Result<String> {
@@ -356,7 +357,8 @@ impl Auth {
             .await?;
         let token = self.issue(&user, cfg.session_seconds).await?;
         Ok(format!(
-            "app_session={token}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age={}",
+            "app_session={token}; Path={}; HttpOnly; Secure; SameSite=Lax; Max-Age={}",
+            cookie_path(),
             cfg.session_seconds
         ))
     }
@@ -481,3 +483,11 @@ fn validate_identity(
 #[cfg(test)]
 #[path = "auth_tests.rs"]
 mod tests;
+
+/// The session cookie covers the app's own paths only: the published prefix, or the host.
+fn cookie_path() -> &'static str {
+    match crate::config::base_path() {
+        "" => "/",
+        base => base,
+    }
+}

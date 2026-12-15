@@ -25,18 +25,18 @@ export async function initializeCollaboration(){
     if(!saveCommand||saveCommand.name!==name||saveCommand.jobId!==state.jobId)saveCommand={name,jobId:state.jobId,commandId:crypto.randomUUID(),view:captureView(state)};
     const button=document.getElementById("centralSave");button.disabled=true;
     document.querySelector("main").inert=true;
-    try{const result=await json(`/api/jobs/${state.jobId}/save-central`,post(saveCommand));await openAnalysis(result.id);saveCommand=null;}
+    try{const result=await json(`api/jobs/${state.jobId}/save-central`,post(saveCommand));await openAnalysis(result.id);saveCommand=null;}
     catch(e){noticeDialog(`Analysis was not confirmed saved: ${e.message}. Your temporary result remains available; retry with the same name.`);}
     finally{button.disabled=!!state.analysisId;document.querySelector("main").inert=false;}
   };
-  document.getElementById("signOut").onclick=async()=>{await request("/auth/logout",post({}));location.reload();};
+  document.getElementById("signOut").onclick=async()=>{await request("auth/logout",post({}));location.reload();};
   try{
-    const session=await json("/api/me");state.user=session.user;state.csrf=session.csrf;
+    const session=await json("api/me");state.user=session.user;state.csrf=session.csrf;
     initializeAdmin(session.role || "User");
     document.getElementById("signedInUser").textContent=session.user.name;
-    state.users=await json("/api/users");
+    state.users=await json("api/users");
   }catch{
-    bar.replaceChildren();const link=document.createElement("a");link.href="/auth/login";link.textContent="Sign in";link.className="button primary";bar.append(link);
+    bar.replaceChildren();const link=document.createElement("a");link.href="auth/login";link.textContent="Sign in";link.className="button primary";bar.append(link);
     document.querySelector("main").inert=true;return;
   }
   initializeSeries(openAnalysis);
@@ -59,7 +59,7 @@ export async function initializeCollaboration(){
   // may have been missed (on connecting, or when this tab fell behind).
   let retry=null;
   function connect(){
-    const events=new EventSource("/api/changes");
+    const events=new EventSource("api/changes");
     events.onmessage=handleChange;
     events.onopen=()=>{window.dispatchEvent(new Event("dashboard-refresh"));refreshShared().catch(()=>{});};
     events.addEventListener("resync",()=>{window.dispatchEvent(new Event("dashboard-refresh"));refreshShared().catch(()=>{});});
@@ -75,7 +75,7 @@ export async function initializeCollaboration(){
   const jobsDialog=document.createElement("dialog");jobsDialog.id="jobsDialog";jobsDialog.className="app-dialog";jobsDialog.setAttribute("aria-labelledby","jobsTitle");document.body.append(jobsDialog);
   async function showJobs(){
     jobsDialog.replaceChildren();const title=document.createElement("h2");title.id="jobsTitle";title.textContent="My jobs";jobsDialog.append(title);
-    for(const job of await json("/api/jobs")){
+    for(const job of await json("api/jobs")){
       const row=document.createElement("p");row.className="job-row";const description=document.createElement("span");description.className="job-description";row.append(description);description.textContent=`${new Date(job.created).toLocaleString()} — ${job.state}${job.error?`: ${job.error}`:""} `;
       if(job.expires)description.append(`Available until ${new Date(job.expires*1000).toLocaleString()}. `);
       const details=document.createElement("span");details.className="job-metadata";
@@ -87,7 +87,7 @@ export async function initializeCollaboration(){
       if(state.role!=="Read Only User"&&(["queued","running"].includes(job.state)||job.input&&["failed","cancelled"].includes(job.state))){
         const operation=["queued","running"].includes(job.state)?"cancel":"resubmit";
         const button=document.createElement("button");button.textContent=operation==="cancel"?"Cancel":"Resubmit";row.append(" ",button);
-        button.onclick=async()=>{try{await json(`/api/jobs/${job.id}/${operation}`,post({}));await showJobs();}catch(e){noticeDialog(e.message);}};
+        button.onclick=async()=>{try{await json(`api/jobs/${job.id}/${operation}`,post({}));await showJobs();}catch(e){noticeDialog(e.message);}};
       }
       jobsDialog.append(row);
     }
@@ -100,7 +100,7 @@ export async function initializeCollaboration(){
   setInterval(async()=>{
     if(!state.analysisId||state.loadingAnalysis||presenceBusy){if(!state.analysisId)presence.textContent="";return;}
     presenceBusy=true;const aid=state.analysisId;
-    try{const people=await json(`/api/analyses/${aid}/presence`,post({viewId,cluster:state.presenceCluster||(state.selection?.cluster==null?null:String(state.selection.cluster))}));
+    try{const people=await json(`api/analyses/${aid}/presence`,post({viewId,cluster:state.presenceCluster||(state.selection?.cluster==null?null:String(state.selection.cluster))}));
       if(aid===state.analysisId)presence.textContent=people.map(p=>`${p.user.name}${p.cluster?` (cluster ${p.cluster})`:""}`).join(" · ");
     }catch{}finally{presenceBusy=false;}
   },2000);
@@ -110,7 +110,7 @@ export async function initializeCollaboration(){
     if(!central||state.loadingAnalysis||viewBusy)return;
     const aid=state.analysisId,view=captureView(state),signature=JSON.stringify([aid,view]);if(signature===previousView)return;
     viewBusy=true;const status=document.getElementById("personalSaveStatus");status.textContent="Saving view…";
-    try{await json(`/api/analyses/${aid}/view`,post(view));previousView=signature;status.textContent="View saved";status.title="";}
+    try{await json(`api/analyses/${aid}/view`,post(view));previousView=signature;status.textContent="View saved";status.title="";}
     catch(error){status.textContent="View not saved — retrying";status.title=error.message;}finally{viewBusy=false;}
   },750);
 }

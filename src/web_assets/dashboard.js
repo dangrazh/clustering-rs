@@ -5,13 +5,13 @@ import {json,post,node,empty,cell,dateCell,count,head,openButton,moreButton,list
 // Quadrants in reading order: top left, top right, bottom left, bottom right.
 const quadrants=[["assigned","My assigned work"],["mine","My analyses"],["assignedAll","All assigned work"],["all","All analyses"]];
 export async function initializeDashboard(openAnalysis){
-  const saved=await json("/api/dashboard/preferences");
+  const saved=await json("api/dashboard/preferences");
   const prefs={version:1,mine:{search:"",archived:false,...saved.mine},all:{search:"",archived:false,...saved.all},assigned:{archived:false,status:"",...saved.assigned},assignedAll:{archived:false,status:"",assignee:"",...saved.assignedAll},expanded:Array.isArray(saved.expanded)?saved.expanded:[]};
   const sections={},grid=document.getElementById("dashboardGrid");const data={analyses:null,assigned:null,assignedAll:null},signatures={},errors={};let busy=false,again=false,dirty=false,saving=false,dataDirty=true;
   const isVisible=()=>document.getElementById("dashboard").classList.contains("active")&&!document.hidden;
   const saveStatus=document.getElementById("dashboardSave");
   function changed(){dirty=true;saveStatus.textContent="Saving dashboard settings…";render();}
-  async function save(){if(!dirty||saving)return;saving=true;dirty=false;const value=structuredClone(prefs);try{await json("/api/dashboard/preferences",post(value));saveStatus.textContent=dirty?"Saving dashboard settings…":"Dashboard settings saved";}catch{dirty=true;saveStatus.textContent="Settings not saved — retrying";}finally{saving=false;}}
+  async function save(){if(!dirty||saving)return;saving=true;dirty=false;const value=structuredClone(prefs);try{await json("api/dashboard/preferences",post(value));saveStatus.textContent=dirty?"Saving dashboard settings…":"Dashboard settings saved";}catch{dirty=true;saveStatus.textContent="Settings not saved — retrying";}finally{saving=false;}}
   const statusOptions=[["","All statuses"],...Object.entries(statusLabels)];
   for(const [key,title] of quadrants){
     const section=listPanel(key,title,"dashboard");grid.append(section.panel);sections[key]=section;const {controls}=section;
@@ -86,9 +86,9 @@ export async function initializeDashboard(openAnalysis){
   // Each list set loads on its own, so the analyses lists show without waiting for assignments.
   // The assigned lists also need the analyses, for their names and archived state.
   const parts={
-    analyses:{url:"/api/dashboard/analyses",field:"analyses",key:a=>a.id},
-    assigned:{url:"/api/dashboard/assigned",field:"assigned",key:a=>`${a.analysisId}:${a.entity}`},
-    assignedAll:{url:"/api/dashboard/assigned-all",field:"assigned",key:a=>`${a.assignee.id}:${a.analysisId}:${a.entity}`},
+    analyses:{url:"api/dashboard/analyses",field:"analyses",key:a=>a.id},
+    assigned:{url:"api/dashboard/assigned",field:"assigned",key:a=>`${a.analysisId}:${a.entity}`},
+    assignedAll:{url:"api/dashboard/assigned-all",field:"assigned",key:a=>`${a.assignee.id}:${a.analysisId}:${a.entity}`},
   };
   const needs={assigned:["analyses","assigned"],mine:["analyses"],assignedAll:["analyses","assignedAll"],all:["analyses"]};
   async function fetchPart({url,field,key}){

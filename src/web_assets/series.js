@@ -84,11 +84,11 @@ export function initializeSeries(openAnalysis){
   const helpActions=el("div",null,"toolbar");helpActions.append(button("How to create a series",showSeriesGuide),editButton("Prepare or import an analysis",()=>prepareAnalysis()));intro.append(helpActions);
   root.append(intro,catalog,message,detail);
   const catalogBar=el("div",null,"toolbar"),searchInput=input("search"),archiveInput=input("checkbox");searchInput.placeholder="Search series";searchInput.setAttribute("aria-label","Search series");
-  catalogBar.append(field("Search",searchInput),field("Show archived",archiveInput),editButton("New series",async()=>{const name=await askDialog("New series","Name the series, then choose the first centrally saved analysis to add. For example: Monthly payment issues.",{value:"",label:"Series name",confirmLabel:"Create series"});if(!name)return;const s=await api("/api/series",post({commandId:crypto.randomUUID(),name}));await open(s.id);await refreshCatalog();await addPeriod();}));
+  catalogBar.append(field("Search",searchInput),field("Show archived",archiveInput),editButton("New series",async()=>{const name=await askDialog("New series","Name the series, then choose the first centrally saved analysis to add. For example: Monthly payment issues.",{value:"",label:"Series name",confirmLabel:"Create series"});if(!name)return;const s=await api("api/series",post({commandId:crypto.randomUUID(),name}));await open(s.id);await refreshCatalog();await addPeriod();}));
   const catalogList=el("div",null,"series-catalog");catalog.append(catalogBar,catalogList);
   let debounce;searchInput.oninput=()=>{search=searchInput.value;clearTimeout(debounce);debounce=setTimeout(()=>refreshCatalog().catch(report),250);};archiveInput.onchange=()=>{archived=archiveInput.checked;refreshCatalog().catch(report);};
   function report(e){message.textContent=e.message;}
-  async function refreshCatalog(append=false){const token=search+archived;const data=await api(`/api/series?search=${encodeURIComponent(search)}&archived=${archived}&offset=${append?catalogOffset||0:0}`);if(token!==search+archived)return;if(!append)catalogList.replaceChildren();catalogList.querySelector(".series-more")?.remove();for(const s of data.items){const b=button(`${s.name}${s.archived?" · Archived":""}`,()=>open(s.id));b.classList.toggle("primary",s.id===current?.id);catalogList.append(b);}catalogOffset=data.nextOffset;if(catalogOffset!=null){const more=button("More series",()=>refreshCatalog(true));more.className="series-more";catalogList.append(more);}if(!catalogList.childElementCount)catalogList.append(el("p","No series match this view.","dashboard-empty"));}
+  async function refreshCatalog(append=false){const token=search+archived;const data=await api(`api/series?search=${encodeURIComponent(search)}&archived=${archived}&offset=${append?catalogOffset||0:0}`);if(token!==search+archived)return;if(!append)catalogList.replaceChildren();catalogList.querySelector(".series-more")?.remove();for(const s of data.items){const b=button(`${s.name}${s.archived?" · Archived":""}`,()=>open(s.id));b.classList.toggle("primary",s.id===current?.id);catalogList.append(b);}catalogOffset=data.nextOffset;if(catalogOffset!=null){const more=button("More series",()=>refreshCatalog(true));more.className="series-more";catalogList.append(more);}if(!catalogList.childElementCount)catalogList.append(el("p","No series match this view.","dashboard-empty"));}
   async function open(id){generation++;selected=new Set();plotInitialized=false;current={id,revision:-1};await refresh();}
   function deletedSeries(sid){
     if(current?.id!==sid)return;
@@ -96,14 +96,14 @@ export function initializeSeries(openAnalysis){
     document.querySelectorAll("dialog.series-dialog[open]").forEach(d=>d.close());
     message.textContent="Series permanently deleted. Its saved analyses are available to add to another series.";
   }
-  async function command(action,expected=current?.revision,sid=current?.id){if(!current)return;if(sid!==current.id||expected!==current.revision)throw Error("Series changed while you were editing. Review the latest state and retry.");const result=await api(`/api/series/${current.id}/commands`,post({commandId:crypto.randomUUID(),expected,action}));if(result.task)message.textContent="Preparing comparison. When ready, choose Review proposal, then Save to series. Nothing is added until you confirm.";await refresh();await refreshCatalog();return result;}
+  async function command(action,expected=current?.revision,sid=current?.id){if(!current)return;if(sid!==current.id||expected!==current.revision)throw Error("Series changed while you were editing. Review the latest state and retry.");const result=await api(`api/series/${current.id}/commands`,post({commandId:crypto.randomUUID(),expected,action}));if(result.task)message.textContent="Preparing comparison. When ready, choose Review proposal, then Save to series. Nothing is added until you confirm.";await refresh();await refreshCatalog();return result;}
   // quiet: a change from elsewhere. It redraws only when something shown changed, and waits
   // while a dropdown here is open. The person's own actions always redraw.
   async function refresh({quiet=false}={}){
     if(!current)return;if(busy){again=true;if(!quiet)againLoud=true;return;}busy=true;const sid=current.id,token=generation;
     try{
-      const [s,tasks]=await Promise.all([api(`/api/series/${sid}`),api(`/api/series/${sid}/tasks`)]);let collected=[],offset=0;
-      do{const page=await api(`/api/series/${sid}/trends?offset=${offset}`);if(page.revision!==s.revision){again=true;return;}collected.push(...page.rows);offset=page.nextOffset;}while(offset!=null);
+      const [s,tasks]=await Promise.all([api(`api/series/${sid}`),api(`api/series/${sid}/tasks`)]);let collected=[],offset=0;
+      do{const page=await api(`api/series/${sid}/trends?offset=${offset}`);if(page.revision!==s.revision){again=true;return;}collected.push(...page.rows);offset=page.nextOffset;}while(offset!=null);
       if(s.periods.length)await loadWeekly(sid);
       if(token!==generation||sid!==current?.id)return;
       const signature=JSON.stringify([s,collected,tasks,weekly,weeklyError]);
@@ -123,13 +123,13 @@ export function initializeSeries(openAnalysis){
   // Task progress redraws only the task list, so the rest of the pane stays as it is.
   async function refreshTasks(){
     if(!current||!taskList?.isConnected)return;const sid=current.id,token=generation;
-    const tasks=await api(`/api/series/${sid}/tasks`);
+    const tasks=await api(`api/series/${sid}/tasks`);
     if(token===generation&&sid===current?.id&&taskList.isConnected)fillTasks?.(tasks);
   }
   // Weekly counts by the chosen column, or by an "Opened"/"Opened at" column the server finds.
   async function loadWeekly(sid){
     const stored=storedGrouping(sid),column=stored.startsWith("column:")?stored.slice(7):"";
-    const fetchWeekly=name=>api(`/api/series/${sid}/weekly?column=${encodeURIComponent(name)}`);
+    const fetchWeekly=name=>api(`api/series/${sid}/weekly?column=${encodeURIComponent(name)}`);
     try{weekly=await fetchWeekly(column);weeklyError="";}
     catch(e){weeklyError=`Tickets cannot be grouped by week: ${e.message}`;weekly=null;if(column){storeGrouping(sid,"");try{weekly=await fetchWeekly("");}catch{}}}
   }
@@ -140,8 +140,8 @@ export function initializeSeries(openAnalysis){
   }
   async function addPeriod(replace){
     const base=current.revision,sid=current.id;
-    const memberships=await api("/api/series/memberships"),membership=new Map(memberships.map(m=>[m.analysis,m]));
-    let analyses=[],offset=0;do{const page=await api(`/api/dashboard/analyses?offset=${offset}`);analyses.push(...page.analyses);offset=page.nextOffset;}while(offset!=null);
+    const memberships=await api("api/series/memberships"),membership=new Map(memberships.map(m=>[m.analysis,m]));
+    let analyses=[],offset=0;do{const page=await api(`api/dashboard/analyses?offset=${offset}`);analyses.push(...page.analyses);offset=page.nextOffset;}while(offset!=null);
     analyses=[...new Map(analyses.map(a=>[a.id,a])).values()].sort((a,b)=>a.name.localeCompare(b.name));
     if(!analyses.length)return modal("Save an analysis first",body=>{body.append(el("p","This series is ready, but there are no centrally saved analyses to add yet."),el("p","Go to Source to open a CSV/XLSX file and run clustering, or use Load Session for an existing .icas file. Then click Save centrally in the top bar. Return to this series and choose Add saved analysis."),editButton("Go to Source to prepare or import",()=>prepareAnalysis(body)),button("How to create a series",showSeriesGuide));return()=>true;},{confirmLabel:"Back to series",cancel:false});
     const action=await modal(replace?"Replace period analysis":"Add saved analysis",body=>{
@@ -171,18 +171,18 @@ export function initializeSeries(openAnalysis){
       (async()=>{try{
         while(dialog.isConnected){
           const seen=taskChanges.get(taskId)||0;
-          const task=await api(`/api/series/${sid}/previews/${taskId}`);
+          const task=await api(`api/series/${sid}/previews/${taskId}`);
           if(!dialog.isConnected)return;
           if(current?.id!==sid)throw Error("The selected series changed. Return to the series to continue.");
           status.textContent=task.progress||task.state;
           if(task.state==="failed")throw Error(task.error||"Matching failed. Return to the series and retry.");
           if(task.state==="applied"){applied=true;analysis=task.action?.analysis;dialog.close();break;}
           if(task.state==="preview"){
-            const memberships=await api("/api/series/memberships");
+            const memberships=await api("api/series/memberships");
             const conflicting=memberships.some(m=>m.series!==sid&&task.proposed?.periods.some(p=>p.analysis===m.analysis));
             if(reviewImpact||conflicting){dialog.close();await preview(task);return;}
             status.textContent="Saving matches…";
-            await api(`/api/series/${sid}/previews/${taskId}/apply`,post({commandId:`guided-${taskId}`}));
+            await api(`api/series/${sid}/previews/${taskId}/apply`,post({commandId:`guided-${taskId}`}));
             applied=true;analysis=task.action?.analysis;dialog.close();break;
           }
           await nextTaskChange(taskId,seen);
@@ -226,11 +226,11 @@ export function initializeSeries(openAnalysis){
   }
   async function openCell(c,p){if(c.clusters.length===1)return openReviewTarget(openAnalysis,p.analysis,c.clusters[0]);const target=await modal("Contributing clusters",body=>{const chooser=select(c.clusters.map(id=>{const o=p.occurrences.find(o=>o.cluster===id);return[String(id),`Cluster ${id} — ${o?.label} (${o?.count} records)`];}));body.append(field("Open cluster",chooser));return()=>chooser.value;});if(target)await openReviewTarget(openAnalysis,p.analysis,target);}
   async function preview(task){
-    const sid=current.id,base=current.revision;const data=await api(`/api/series/${sid}/previews/${task.id}`);
+    const sid=current.id,base=current.revision;const data=await api(`api/series/${sid}/previews/${task.id}`);
     if(!data.proposed)return noticeDialog(data.error||"Proposal is not ready.");
     if(data.expected!==base)return noticeDialog("This preview is stale. Refresh and retry the original operation.");
     async function resolveMembership(){
-      const memberships=await api("/api/series/memberships");
+      const memberships=await api("api/series/memberships");
       const conflicts=memberships.filter(m=>m.series!==sid&&data.proposed.periods.some(p=>p.analysis===m.analysis));
       if(!conflicts.length)return false;
       await modal("Analysis already in a series",body=>{
@@ -246,7 +246,7 @@ export function initializeSeries(openAnalysis){
       const list=el("ul",null,"series-impact");for(const line of changes(current,data.proposed))list.append(el("li",line));if(!list.childElementCount)list.append(el("li","No association changes. Save the requested decision and its history."));body.append(list);
       const protectedCount=data.proposed.periods.flatMap(p=>p.occurrences).filter(o=>o.manual).length;body.append(el("p",`${protectedCount} protected manual decisions retained.`));
       return()=>{if(current.id!==sid||current.revision!==base)throw Error("Series changed while preview was open. Cancel and refresh.");return true;};
-    },{confirmLabel:"Save to series"});if(accepted){try{await api(`/api/series/${sid}/previews/${task.id}/apply`,post({commandId:crypto.randomUUID()}));}catch(e){if(await resolveMembership())return;throw e;}message.textContent="Saved to series. Add another saved analysis to compare periods, or review cluster links below.";await refresh();}
+    },{confirmLabel:"Save to series"});if(accepted){try{await api(`api/series/${sid}/previews/${task.id}/apply`,post({commandId:crypto.randomUUID()}));}catch(e){if(await resolveMembership())return;throw e;}message.textContent="Saved to series. Add another saved analysis to compare periods, or review cluster links below.";await refresh();}
   }
   function render(tasks){
     const revision=current.revision,sid=current.id,send=action=>command(action,revision,sid);
@@ -262,12 +262,12 @@ export function initializeSeries(openAnalysis){
         return()=>{if(current?.id!==sid||current.revision!==revision)throw Error("Series changed. Cancel and review it before deleting.");return check.checked;};
       },{confirmLabel:"Permanently delete"});
       if(!confirmed)return;
-      await api(`/api/series/${sid}/delete`,post({commandId:crypto.randomUUID(),expected:revision}));
+      await api(`api/series/${sid}/delete`,post({commandId:crypto.randomUUID(),expected:revision}));
       deletedSeries(sid);await refreshCatalog();
     }));
     if(current.archived)detail.append(el("p","Archived series — restore to change links or periods.","job-metadata"));
     if(current.model&&!current.model.automatic)detail.append(el("p","Automatic linking awaits historical-data validation. Candidates are available for manual confirmation; similarity scores are not probabilities.","job-metadata"));
-    taskList=el("div",null,"series-tasks");fillTasks=list=>{taskList.replaceChildren();for(const t of list.filter(t=>t.state!=="applied").slice(0,8)){const row=el("div",null,"dashboard-row");row.append(el("span",`${t.state}: ${t.error||t.progress}`));if(["queued","running"].includes(t.state)&&t.action?.type==="addPeriod"&&edit())row.append(editButton("Continue setup",()=>guidedTask(t.id,sid,true,!!t.action.replace||current.periods.some(p=>p.start>t.action.start))));if(t.state==="preview"&&edit()){if(t.expected===current.revision)row.append(button(t.action?.type==="addPeriod"&&!t.action.replace?"Continue setup":"Review proposal",()=>t.action?.type==="addPeriod"&&!t.action.replace?guidedTask(t.id,sid,true,current.periods.some(p=>p.start>t.action.start)):preview(t)));else row.append(el("span","Stale — retry the original operation","job-metadata"));}if(edit()&&(t.state==="failed"||t.state==="preview"&&t.expected!==current.revision))row.append(editButton("Retry with current state",async()=>{await api(`/api/series/${sid}/tasks/${t.id}/retry`,post({commandId:crypto.randomUUID(),expected:revision}));await refresh();}));taskList.append(row);}};fillTasks(tasks);detail.append(taskList);
+    taskList=el("div",null,"series-tasks");fillTasks=list=>{taskList.replaceChildren();for(const t of list.filter(t=>t.state!=="applied").slice(0,8)){const row=el("div",null,"dashboard-row");row.append(el("span",`${t.state}: ${t.error||t.progress}`));if(["queued","running"].includes(t.state)&&t.action?.type==="addPeriod"&&edit())row.append(editButton("Continue setup",()=>guidedTask(t.id,sid,true,!!t.action.replace||current.periods.some(p=>p.start>t.action.start))));if(t.state==="preview"&&edit()){if(t.expected===current.revision)row.append(button(t.action?.type==="addPeriod"&&!t.action.replace?"Continue setup":"Review proposal",()=>t.action?.type==="addPeriod"&&!t.action.replace?guidedTask(t.id,sid,true,current.periods.some(p=>p.start>t.action.start)):preview(t)));else row.append(el("span","Stale — retry the original operation","job-metadata"));}if(edit()&&(t.state==="failed"||t.state==="preview"&&t.expected!==current.revision))row.append(editButton("Retry with current state",async()=>{await api(`api/series/${sid}/tasks/${t.id}/retry`,post({commandId:crypto.randomUUID(),expected:revision}));await refresh();}));taskList.append(row);}};fillTasks(tasks);detail.append(taskList);
     const periods=el("details");periods.dataset.key="periods";periods.append(el("summary",`Periods (${current.periods.length})`));for(const p of current.periods){const row=el("div",null,"dashboard-row");row.append(el("span",`${p.start} – ${p.end} · ${p.name} · ${p.total.toLocaleString()} processed records`));if(edit())row.append(editButton("Replace",()=>addPeriod(p)));periods.append(row);}detail.append(periods);
     if(current.periods.length===1)detail.append(el("p","Your first period is saved. Click Add saved analysis to add a second period and compare cluster counts.","series-next-step"));
     if(!current.periods.length){detail.append(el("p","Next: click Add saved analysis above, choose an analysis and its dates, then follow the matching wizard.","dashboard-empty"));return;}
@@ -336,7 +336,7 @@ export function initializeSeries(openAnalysis){
     const review=el("details");review.dataset.key="review";const occurrences=current.periods.flatMap(p=>p.occurrences.map(o=>({p,o})));review.append(el("summary",`Cluster associations (${occurrences.filter(v=>!v.o.problem).length} pending)`));let limit=0;const reviewMore=button("More clusters",()=>appendReview());
     function appendReview(){for(const {p,o} of occurrences.slice(limit,limit+100)){const row=el("div",null,"series-review-row");const problem=current.problems.find(v=>v.id===o.problem);row.append(el("strong",`${p.start} · Cluster ${o.cluster} — ${o.label}`),el("span",`${o.count} records · ${problem?.name||"Pending"} · ${o.reason}`));const actions=el("div",null,"toolbar");actions.append(button("Open cluster",()=>openReviewTarget(openAnalysis,p.analysis,o.cluster)));if(edit()){actions.append(editButton("Review link",()=>link(p,o)));if(o.manual||o.replacement)actions.append(editButton("Reopen matching",()=>send({type:"reopen",period:p.id,cluster:o.cluster})));for(const c of o.candidates.slice(0,3))actions.append(button(`Reject ${current.problems.find(p=>p.id===c.problem)?.name||"candidate"}`,()=>send({type:"reject",period:p.id,cluster:o.cluster,problem:c.problem,reopen:false})));for(const rejected of o.rejected)actions.append(button(`Reconsider ${current.problems.find(p=>p.id===rejected)?.name||"candidate"}`,()=>send({type:"reject",period:p.id,cluster:o.cluster,problem:rejected,reopen:true})));}row.append(actions);review.insertBefore(row,reviewMore);}limit+=100;reviewMore.hidden=limit>=occurrences.length;}
     review.append(reviewMore);appendReview();detail.append(review);
-    detail.append(button("Change history",async()=>{const history=await api(`/api/series/${current.id}/history`);await modal("Recent series changes",body=>{body.append(el("p","Most recent 50 changes. Full audit history is retained centrally."));for(const h of history){const d=el("details");d.append(el("summary",`${new Date(h.time*1000).toLocaleString()} · ${h.actor.name} · ${h.command.action.type}`));const ul=el("ul");for(const change of changes(h.before,h.after))ul.append(el("li",change));if(!ul.childElementCount)ul.append(el("li",JSON.stringify(h.command.action)));d.append(ul);body.append(d);}return()=>true;});}));
+    detail.append(button("Change history",async()=>{const history=await api(`api/series/${current.id}/history`);await modal("Recent series changes",body=>{body.append(el("p","Most recent 50 changes. Full audit history is retained centrally."));for(const h of history){const d=el("details");d.append(el("summary",`${new Date(h.time*1000).toLocaleString()} · ${h.actor.name} · ${h.command.action.type}`));const ul=el("ul");for(const change of changes(h.before,h.after))ul.append(el("li",change));if(!ul.childElementCount)ul.append(el("li",JSON.stringify(h.command.action)));d.append(ul);body.append(d);}return()=>true;});}));
   }
   window.addEventListener("pane-change",e=>{active=e.detail==="series";if(active){refreshCatalog().catch(report);refresh().catch(report);}});
   window.addEventListener("app-change",e=>{

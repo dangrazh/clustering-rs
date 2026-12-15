@@ -8,6 +8,7 @@ $env:APP_AUTH_MODE = 'allowlist'
 $env:APP_EMAIL_ALLOWLIST = (Resolve-Path -LiteralPath $Allowlist).Path
 $env:APP_COOKIE_SECURE = 'false'
 $env:CLUSTERING_WEB_BIND = '127.0.0.1:8080'
+$env:APP_BASE_PATH = '/app/EOA/incident-clustering-analyzer'
 $env:APP_LOG_LEVEL = 'DEBUG'
 $env:APP_LOG_FILE = 'C:\codex\clustering-web\target\log\application_log.log'
 $env:APP_LOG_CONSOLE = 'true'

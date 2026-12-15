@@ -10,7 +10,7 @@ async function renewSession(userId) {
     const message = document.createElement("p");
     message.textContent = "Your session expired. Your pending edits are still here. Sign in again in a new tab to continue saving.";
     const link = document.createElement("a");
-    link.href = "/auth/login"; link.target = "_blank"; link.rel = "noopener";
+    link.href = "auth/login"; link.target = "_blank"; link.rel = "noopener";
     link.textContent = "Sign in again";
     link.className = "button primary";
     const actions = document.createElement("div"); actions.className = "dialog-actions"; actions.append(link);
@@ -20,7 +20,7 @@ async function renewSession(userId) {
     const timer = setInterval(async () => {
       if (busy) return; busy = true;
       try {
-        const response = await globalThis.fetch("/api/me", { cache: "no-store" });
+        const response = await globalThis.fetch("api/me", { cache: "no-store" });
         if (!response.ok) return;
         const session = await response.json();
         if (session.user.id !== userId) {
@@ -41,7 +41,7 @@ export async function request(url, options = {}) {
     const headers = new Headers(options.headers);
     if (state.csrf && (options.method || "GET") !== "GET") headers.set("X-CSRF-Token", state.csrf);
     const response = await globalThis.fetch(url, { ...options, headers });
-    if (response.status !== 401 || !userId || url === "/auth/logout") return response;
+    if (response.status !== 401 || !userId || url === "auth/logout") return response;
     state.saveStatus = "Not saved";
     window.dispatchEvent(new Event("shared-save-state"));
     await renewSession(userId);
@@ -49,11 +49,11 @@ export async function request(url, options = {}) {
   }
 }
 async function fetch(url,options) {
-  if (state.analysisId && url.startsWith(`/api/jobs/${state.jobId}/`)) url=url.replace(`/api/jobs/${state.jobId}/`,`/api/analyses/${state.analysisId}/`);
+  if (state.analysisId && url.startsWith(`api/jobs/${state.jobId}/`)) url=url.replace(`api/jobs/${state.jobId}/`,`api/analyses/${state.analysisId}/`);
   return request(url,options);
 }
 export async function importSource(file) {
-  const response = await fetch(`/api/import?filename=${encodeURIComponent(file.name)}`, {
+  const response = await fetch(`api/import?filename=${encodeURIComponent(file.name)}`, {
     method: "POST",
     body: await file.arrayBuffer(),
   });
@@ -61,12 +61,12 @@ export async function importSource(file) {
 }
 
 export async function loadWorksheet(sourceId, sheet) {
-  const response = await fetch(`/api/sources/${sourceId}/worksheet?sheet=${encodeURIComponent(sheet)}`,{method:"POST"});
+  const response = await fetch(`api/sources/${sourceId}/worksheet?sheet=${encodeURIComponent(sheet)}`,{method:"POST"});
   return jsonOrThrow(response);
 }
 
 export async function startAnalysisJob(sourceId, mapping, settings) {
-  const response = await fetch("/api/analyze", {
+  const response = await fetch("api/analyze", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -81,7 +81,7 @@ export async function startAnalysisJob(sourceId, mapping, settings) {
 
 // "Re-analyze": the given records become the source of a new analysis (see stage_reanalysis).
 export async function reanalyzeSource(rows) {
-  const response = await fetch(`/api/jobs/${state.jobId}/reanalyze`, {
+  const response = await fetch(`api/jobs/${state.jobId}/reanalyze`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ rows }),
@@ -90,17 +90,17 @@ export async function reanalyzeSource(rows) {
 }
 
 export function openProgressStream(jobId) {
-  return new EventSource(`/api/jobs/${jobId}/events`);
+  return new EventSource(`api/jobs/${jobId}/events`);
 }
 
 export async function fetchResult(jobId) {
-  const response = await fetch(`/api/jobs/${jobId}/result`);
+  const response = await fetch(`api/jobs/${jobId}/result`);
   return jsonOrThrow(response);
 }
 
 // Row text stays on the server: matching rows, sort ranks, one page of text, filter values.
 export async function fetchRows(jobId, query) {
-  const response = await fetch(`/api/jobs/${jobId}/rows`, {
+  const response = await fetch(`api/jobs/${jobId}/rows`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(query),
@@ -109,7 +109,7 @@ export async function fetchRows(jobId, query) {
 }
 
 export async function restoreSession(file) {
-  const response = await fetch("/api/sessions", {
+  const response = await fetch("api/sessions", {
     method: "POST",
     headers: { "Content-Type": "application/octet-stream" },
     body: file,
@@ -118,7 +118,7 @@ export async function restoreSession(file) {
 }
 
 export async function fetchPivot(jobId, rowIndices, rowColumns, columnColumns, onProgress, signal) {
-  const response=await fetch(`/api/jobs/${jobId}/pivot`,{method:"POST",signal,headers:{"Content-Type":"application/json","Accept":"application/x-ndjson"},body:JSON.stringify({rowIndices,rowColumns,columnColumns})});
+  const response=await fetch(`api/jobs/${jobId}/pivot`,{method:"POST",signal,headers:{"Content-Type":"application/json","Accept":"application/x-ndjson"},body:JSON.stringify({rowIndices,rowColumns,columnColumns})});
   if(!response.ok)return jsonOrThrow(response);
   const reader=response.body.getReader(),decoder=new TextDecoder();let buffer="";
   try {while(true){const {value,done}=await reader.read();buffer+=decoder.decode(value,{stream:!done});let end;
@@ -132,7 +132,7 @@ export async function fetchPivot(jobId, rowIndices, rowColumns, columnColumns, o
 // revision of its review data, so a change based on outdated clusters is refused.
 export async function restructureClusters(change) {
   const saved = !!state.analysisId;
-  const url = saved ? `/api/analyses/${state.analysisId}/restructure` : `/api/jobs/${state.jobId}/restructure`;
+  const url = saved ? `api/analyses/${state.analysisId}/restructure` : `api/jobs/${state.jobId}/restructure`;
   const body = saved
     ? { commandId: crypto.randomUUID(), expected: state.shared?.analysis.version, change }
     : { revision: state.review.annotations.revision, change };
@@ -141,18 +141,18 @@ export async function restructureClusters(change) {
 }
 
 export async function exportExcel(jobId, rowIndices) {
-  await downloadPost(`/api/jobs/${jobId}/incidents/export`, { rowIndices }, "clustered_incidents.xlsx");
+  await downloadPost(`api/jobs/${jobId}/incidents/export`, { rowIndices }, "clustered_incidents.xlsx");
 }
 
 export async function fetchReview(jobId) {
-  return jsonOrThrow(await fetch(`/api/jobs/${jobId}/review`));
+  return jsonOrThrow(await fetch(`api/jobs/${jobId}/review`));
 }
 export async function mutateReview(jobId, payload) {
   if(state.analysisId){
     const {action,target}=payload, base=payload.base;
     const expected=action.type==="rename"?base.versions[target]?.label:action.type==="reviewer"?base.reviewers[target]?.version:action.type.endsWith("Comment")?base.commentAccess[action.id]?.version:base.versions[target]?.workflow;
     const command={commandId:crypto.randomUUID(),target,action,expected:expected||0,parentVersion:base.versions[target.split(":")[0]]?.workflow||0};
-    const url=`/api/analyses/${state.analysisId}/commands`;
+    const url=`api/analyses/${state.analysisId}/commands`;
     state.saveStatus="Saving";window.dispatchEvent(new Event("shared-save-state"));
     while(true){
       try {
@@ -168,19 +168,19 @@ export async function mutateReview(jobId, payload) {
       }
     }
   }
-  return jsonOrThrow(await fetch(`/api/jobs/${jobId}/review/mutate`, {
+  return jsonOrThrow(await fetch(`api/jobs/${jobId}/review/mutate`, {
     method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload),
   }));
 }
 export async function saveSession(jobId, view) {
-  return downloadPost(`/api/jobs/${jobId}/session/save`, view, "incident_analysis.icas");
+  return downloadPost(`api/jobs/${jobId}/session/save`, view, "incident_analysis.icas");
 }
 export async function exportClusterViewExcel(jobId, payload) {
-  await downloadPost(`/api/jobs/${jobId}/cluster-view/export`, payload, "cluster_view.xlsx");
+  await downloadPost(`api/jobs/${jobId}/cluster-view/export`, payload, "cluster_view.xlsx");
 }
 
 export async function exportPivotExcel(jobId, rowIndices, rowColumns, columnColumns) {
-  await downloadPost(`/api/jobs/${jobId}/pivot/export`, { rowIndices, rowColumns, columnColumns }, "pivot.xlsx");
+  await downloadPost(`api/jobs/${jobId}/pivot/export`, { rowIndices, rowColumns, columnColumns }, "pivot.xlsx");
 }
 
 async function downloadPost(url, payload, fallbackName) {

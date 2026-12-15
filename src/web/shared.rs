@@ -73,11 +73,12 @@ pub(super) async fn auth_route(
         && state.inner.auth.allowlist.is_some()
     {
         if request.method() == Method::GET {
+            static PAGE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
             return Ok(Response::builder()
                 .header(header::CONTENT_TYPE, "text/html; charset=utf-8")
                 .header(header::CACHE_CONTROL, "no-store")
                 .body(full_body(
-                    include_str!("../web_assets/email-login.html")
+                    super::with_base(include_str!("../web_assets/email-login.html"), &PAGE)
                         .as_bytes()
                         .to_vec(),
                 ))?);
@@ -139,6 +140,12 @@ pub(super) async fn auth_route(
             ("/".into(), state.inner.auth.session_cookie("", 0))
         }
         _ => return Ok(json_error(StatusCode::NOT_FOUND, "Not found")),
+    };
+    // Paths in the app are published under its prefix; the Entra sign-in URL is absolute.
+    let location = if location.starts_with('/') {
+        format!("{}{location}", crate::config::base_path())
+    } else {
+        location
     };
     Ok(Response::builder()
         .status(StatusCode::SEE_OTHER)

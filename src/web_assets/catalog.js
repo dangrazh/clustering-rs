@@ -39,7 +39,7 @@ export function initializeCatalog(openAnalysis){
   }
   analyses.controls.append(searchInput("Search analyses","",value=>{filter.search=value;renderAnalyses();}),checkbox("Show archived",false,value=>{filter.archived=value;renderAnalyses();}));
   const isVisible=()=>document.getElementById("catalog").classList.contains("active")&&!document.hidden;
-  function command(a,type,extra={}){return json(`/api/analyses/${a.id}/commands`,post({commandId:crypto.randomUUID(),target:"",expected:a.version,action:{type,...extra}}));}
+  function command(a,type,extra={}){return json(`api/analyses/${a.id}/commands`,post({commandId:crypto.randomUUID(),target:"",expected:a.version,action:{type,...extra}}));}
   async function rename(a){const name=await askDialog("Rename analysis","Choose a unique analysis name.",{value:a.name,confirmLabel:"Rename"});if(!name||name===a.name)return;await command(a,"renameAnalysis",{name});await refreshAfterAction();}
   async function archive(a){
     if(a.archived)await command(a,"restore");
@@ -50,7 +50,7 @@ export function initializeCatalog(openAnalysis){
     const confirmed=await askDialog("Permanently delete analysis",`Permanently delete “${a.name}”? Its clusters, review statuses, assignments, comments, history and everyone's saved views are removed. This cannot be undone.`,{value:"",label:`Type the analysis name to confirm`,confirmLabel:"Permanently delete"});
     if(confirmed==null)return;
     if(confirmed.trim()!==a.name.trim())return noticeDialog("The name did not match. Nothing was deleted.");
-    await json(`/api/analyses/${a.id}/delete`,post({commandId:crypto.randomUUID(),expected:a.version}));
+    await json(`api/analyses/${a.id}/delete`,post({commandId:crypto.randomUUID(),expected:a.version}));
     if(state.analysisId===a.id)closeDeletedAnalysis(a.name,{quiet:true});
     await refreshAfterAction();
   }
@@ -58,7 +58,7 @@ export function initializeCatalog(openAnalysis){
     if(!await askDialog("Regenerate titles",`Write new cluster and theme titles for “${a.name}” with the current title rules? Clusters, review statuses, assignments and comments stay as they are, and titles people renamed are kept. Everyone sees the new titles.`,{confirmLabel:"Regenerate titles"}))return;
     showBusy("Regenerating titles",`Writing new titles for “${a.name}”.`);
     let result;
-    try{result=await json(`/api/analyses/${a.id}/regenerate-titles`,post({commandId:crypto.randomUUID(),expected:a.version}));}
+    try{result=await json(`api/analyses/${a.id}/regenerate-titles`,post({commandId:crypto.randomUUID(),expected:a.version}));}
     finally{hideOverlay();}
     await refreshAfterAction();
     await noticeDialog(result.changed?`${result.changed.toLocaleString()} cluster and theme titles were updated.`:"The titles are already up to date. Nothing was changed.");
@@ -108,18 +108,18 @@ export function initializeCatalog(openAnalysis){
         row.append(cell(job.state),cell(jobSummaryText(job)),job.expires?dateCell(new Date(job.expires*1000)):cell("—"));
         const operation=own?jobAction(job):(["queued","running"].includes(job.state)?"cancel":null);
         if(!operation)row.append(node("span"));
-        else{const action=actionButton(operation==="cancel"?"Cancel":"Resubmit",async()=>{await json(`/api/jobs/${job.id}/${operation}`,post({}));await refresh();});if(operation==="resubmit"&&!job.input){action.disabled=true;action.title="The original input is no longer available.";}row.append(action);}
+        else{const action=actionButton(operation==="cancel"?"Cancel":"Resubmit",async()=>{await json(`api/jobs/${job.id}/${operation}`,post({}));await refresh();});if(operation==="resubmit"&&!job.input){action.disabled=true;action.title="The original input is no longer available.";}row.append(action);}
         if(job.error)row.append(cell(job.error,"dashboard-error"));
         list.append(row);
       }
     });
   }
-  async function fetchAnalyses(){let all=[],offset=0;do{const page=await json(`/api/dashboard/analyses?offset=${offset}`);all.push(...page.analyses);offset=page.nextOffset;}while(offset!=null);return[...new Map(all.map(a=>[a.id,a])).values()];}
+  async function fetchAnalyses(){let all=[],offset=0;do{const page=await json(`api/dashboard/analyses?offset=${offset}`);all.push(...page.analyses);offset=page.nextOffset;}while(offset!=null);return[...new Map(all.map(a=>[a.id,a])).values()];}
   async function refresh(){
     if(!isVisible())return;if(busy){again=true;return;}busy=true;
     try{do{again=false;await Promise.all([
       (run=>fetchAnalyses().then(value=>{analyses.error.textContent="";updateAnalyses(value,run);}))(++fetches).catch(e=>{analyses.error.textContent=`Unable to refresh: ${e.message}`;}),
-      json(`/api/jobs${admin()&&jobFilter.all?"?scope=all":""}`).then(value=>{jobs.error.textContent="";updateJobs(value);}).catch(e=>{jobs.error.textContent=`Unable to refresh: ${e.message}`;}),
+      json(`api/jobs${admin()&&jobFilter.all?"?scope=all":""}`).then(value=>{jobs.error.textContent="";updateJobs(value);}).catch(e=>{jobs.error.textContent=`Unable to refresh: ${e.message}`;}),
     ]);}while(again);}finally{busy=false;}
   }
   // The role is known only after sign-in; operators can switch between everyone's jobs and their own.

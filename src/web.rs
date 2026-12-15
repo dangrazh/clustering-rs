@@ -325,10 +325,43 @@ fn start_telemetry(state: Arc<AppState>) -> tokio::task::JoinHandle<()> {
     })
 }
 
+/// Behind a reverse proxy that passes the published prefix on (APP_BASE_PATH), requests are
+/// handled as if the app were at the root; a proxy that strips the prefix needs nothing.
+fn strip_base_path(request: &mut Request<Incoming>) {
+    let base = crate::config::base_path();
+    let Some(rest) = (!base.is_empty()).then(|| request.uri().path().strip_prefix(base)).flatten() else {
+        return;
+    };
+    if !rest.is_empty() && !rest.starts_with('/') {
+        return;
+    }
+    let path = if rest.is_empty() { "/" } else { rest };
+    let target = match request.uri().query() {
+        Some(query) => format!("{path}?{query}"),
+        None => path.to_owned(),
+    };
+    if let Ok(uri) = target.parse() {
+        *request.uri_mut() = uri;
+    }
+}
+
+/// An HTML page with `<base href>` set to the published prefix, so its relative links
+/// (styles, scripts, API calls) resolve inside the app wherever it is published.
+pub(crate) fn with_base(html: &'static str, page: &'static std::sync::OnceLock<String>) -> &'static str {
+    page.get_or_init(|| {
+        html.replacen(
+            "<head>",
+            &format!("<head><base href=\"{}/\" />", crate::config::base_path()),
+            1,
+        )
+    })
+}
+
 async fn route(
-    request: Request<Incoming>,
+    mut request: Request<Incoming>,
     state: WebState,
 ) -> Result<Response<BoxBody>, Infallible> {
+    strip_base_path(&mut request);
     let started = std::time::Instant::now();
     let method = request.method().clone();
     let path = request.uri().path().to_owned();
@@ -421,11 +454,14 @@ async fn handle(request: Request<Incoming>, mut state: WebState) -> Result<Respo
             crate::storage::scalar(&c, "SELECT 1").await?;
             json_response(StatusCode::OK, &serde_json::json!({"status":"ok"}))
         }
-        (Method::GET, "/") => Ok(text_response(
-            StatusCode::OK,
-            "text/html; charset=utf-8",
-            INDEX_HTML,
-        )),
+        (Method::GET, "/") => {
+            static PAGE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+            Ok(text_response(
+                StatusCode::OK,
+                "text/html; charset=utf-8",
+                with_base(INDEX_HTML, &PAGE),
+            ))
+        }
         (Method::GET, "/app.css") => Ok(text_response(
             StatusCode::OK,
             "text/css; charset=utf-8",
