@@ -100,6 +100,82 @@ impl LoggingConfig {
     }
 }
 
+/// Parses APP_LOG_HEADERS: whether request and response headers are logged.
+pub fn parse_log_headers(value: Option<&str>) -> Result<bool> {
+    match value.unwrap_or("").trim().to_ascii_lowercase().as_str() {
+        "" | "false" => Ok(false),
+        "true" => Ok(true),
+        _ => anyhow::bail!("APP_LOG_HEADERS must be true or false"),
+    }
+}
+
+/// Whether APP_LOG_HEADERS is on; startup has already rejected invalid values.
+pub(crate) fn log_headers() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| {
+        parse_log_headers(std::env::var("APP_LOG_HEADERS").ok().as_deref()).unwrap_or(false)
+    })
+}
+
+/// Stands in for a secret: equal secrets have equal fingerprints, but it cannot be used to sign in.
+fn fingerprint(secret: &str) -> String {
+    use sha2::{Digest, Sha256};
+    if secret.is_empty() {
+        return "<empty>".into();
+    }
+    let hash = Sha256::digest(secret.as_bytes());
+    format!(
+        "<{} chars, #{:02x}{:02x}{:02x}{:02x}>",
+        secret.chars().count(),
+        hash[0],
+        hash[1],
+        hash[2],
+        hash[3]
+    )
+}
+
+fn describe_cookie(pair: &str) -> String {
+    match pair.trim().split_once('=') {
+        Some((name, value)) => format!("{name}={}", fingerprint(value)),
+        None => fingerprint(pair.trim()),
+    }
+}
+
+/// All headers on one line, for diagnosing proxies. Cookie values, credentials and tokens are
+/// replaced by fingerprints and URL queries are left out; cookie names and attributes are kept.
+pub(crate) fn describe_headers(headers: &http::HeaderMap) -> String {
+    const SECRET: [&str; 12] = [
+        "auth", "token", "secret", "key", "session", "assertion", "jwt", "credential", "password",
+        "oidc", "csrf", "saml",
+    ];
+    headers
+        .iter()
+        .map(|(name, value)| {
+            let name = name.as_str();
+            let value = String::from_utf8_lossy(value.as_bytes());
+            let shown = if name == "cookie" {
+                value.split(';').map(describe_cookie).collect::<Vec<_>>().join("; ")
+            } else if name == "set-cookie" {
+                match value.split_once(';') {
+                    Some((pair, attributes)) => format!("{};{attributes}", describe_cookie(pair)),
+                    None => describe_cookie(&value),
+                }
+            } else if SECRET.iter().any(|word| name.contains(word)) {
+                fingerprint(&value)
+            } else if value.starts_with('/') || value.starts_with("http") {
+                match value.split_once('?') {
+                    Some((url, _)) => format!("{url}?<query omitted>"),
+                    None => value.into_owned(),
+                }
+            } else {
+                value.into_owned()
+            };
+            format!("{name}: {shown}")
+        })
+        .collect::<Vec<_>>()
+        .join(" | ")
+}
+
 /// Only routine successful traffic is demoted; failures retain DEBUG visibility.
 pub(crate) fn routine_response(
     method: &http::Method,
@@ -132,6 +208,43 @@ pub(crate) fn routine_response(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn logged_headers_show_cookies_without_their_secrets() {
+        let mut headers = http::HeaderMap::new();
+        for (name, value) in [
+            ("host", "example.com"),
+            ("cookie", "app_session=s3cret; other=abc=def"),
+            ("authorization", "Bearer s3cret"),
+            ("x-csrf-token", "s3cret"),
+            ("referer", "https://example.com/auth/callback?code=s3cret"),
+        ] {
+            headers.append(name, value.parse().unwrap());
+        }
+        headers.append(
+            "set-cookie",
+            "app_session=s3cret; Path=/app/x; HttpOnly; Secure".parse().unwrap(),
+        );
+        headers.append("set-cookie", "app_session=; Path=/; Max-Age=0".parse().unwrap());
+        let shown = describe_headers(&headers);
+        assert!(!shown.contains("s3cret") && !shown.contains("abc"), "{shown}");
+        let mark = fingerprint("s3cret");
+        assert!(shown.contains("host: example.com"));
+        assert!(shown.contains(&format!("cookie: app_session={mark}; other=")));
+        assert!(shown.contains(&format!(
+            "set-cookie: app_session={mark}; Path=/app/x; HttpOnly; Secure"
+        )));
+        assert!(shown.contains("set-cookie: app_session=<empty>; Path=/; Max-Age=0"));
+        assert!(shown.contains("https://example.com/auth/callback?<query omitted>"));
+    }
+
+    #[test]
+    fn header_logging_is_off_unless_requested() {
+        assert!(!parse_log_headers(None).unwrap());
+        assert!(!parse_log_headers(Some("false")).unwrap());
+        assert!(parse_log_headers(Some(" True ")).unwrap());
+        assert!(parse_log_headers(Some("yes")).is_err());
+    }
 
     #[test]
     fn routine_responses_keep_errors_and_user_operations_visible() {

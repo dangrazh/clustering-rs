@@ -244,6 +244,12 @@ pub async fn serve(address: SocketAddr, config: AppConfig) -> Result<()> {
         }),
     };
     tracing::info!("web UI listening on http://{address}");
+    if crate::logging::log_headers() {
+        tracing::warn!(
+            base_path = crate::config::base_path(),
+            "APP_LOG_HEADERS is on: every request's headers are logged; turn it off after diagnosis"
+        );
+    }
     crate::jobs::interrupted(&state.inner.store).await?;
     let supervisor = tokio::spawn(jobs_runtime::supervise(state.clone()));
     let trend_supervisor = tokio::spawn(trends::supervise(state.clone()));
@@ -361,6 +367,19 @@ async fn route(
     mut request: Request<Incoming>,
     state: WebState,
 ) -> Result<Response<BoxBody>, Infallible> {
+    // Logged before the prefix is removed, to show what the proxy really sent.
+    static REQUESTS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    let logged = crate::logging::log_headers()
+        .then(|| REQUESTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
+    if let Some(request_no) = logged {
+        tracing::info!(
+            request_no,
+            method = %request.method(),
+            path = request.uri().path(),
+            headers = %crate::logging::describe_headers(request.headers()),
+            "Request headers"
+        );
+    }
     strip_base_path(&mut request);
     let started = std::time::Instant::now();
     let method = request.method().clone();
@@ -376,6 +395,14 @@ async fn route(
             response
         }
     };
+    if let Some(request_no) = logged {
+        tracing::info!(
+            request_no,
+            status = response.status().as_u16(),
+            headers = %crate::logging::describe_headers(response.headers()),
+            "Response headers"
+        );
+    }
     if crate::logging::routine_response(&method, &path, response.status()) {
         tracing::trace!(%method, %path, status = response.status().as_u16(), elapsed_ms = started.elapsed().as_millis(), "HTTP response ready");
     } else {

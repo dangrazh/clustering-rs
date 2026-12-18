@@ -380,9 +380,15 @@ impl Auth {
         Ok(token)
     }
     pub async fn session(&self, cookies: &str) -> Result<Session> {
-        let token = cookie(cookies, "app_session").ok_or(AppError::Unauthorized)?;
+        let token = cookie(cookies, "app_session").ok_or_else(|| {
+            tracing::debug!("Not signed in: the request has no app_session cookie");
+            AppError::Unauthorized
+        })?;
         let c = self.store.connect().await?;
-        let row=c.query("SELECT u.id,u.name,u.email,s.csrf,s.expires,u.external_id FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token=? AND s.expires>? AND u.active=1",params![digest(token.as_bytes()),now()]).await?.next().await?.ok_or(AppError::Unauthorized)?;
+        let row=c.query("SELECT u.id,u.name,u.email,s.csrf,s.expires,u.external_id FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token=? AND s.expires>? AND u.active=1",params![digest(token.as_bytes()),now()]).await?.next().await?.ok_or_else(|| {
+            tracing::debug!("Not signed in: the app_session cookie is unknown or expired, or its user is inactive");
+            AppError::Unauthorized
+        })?;
         let mut session = Session {
             role: Role::User,
             user: User {
@@ -403,7 +409,10 @@ impl Auth {
                 .await?
                 .get(&session.user.email)
                 .cloned()
-                .ok_or(AppError::Unauthorized)?;
+                .ok_or_else(|| {
+                    tracing::debug!("Not signed in: the session's user is no longer on the allowlist");
+                    AppError::Unauthorized
+                })?;
             session.user.name = entry.name;
             session.role = entry.role;
         } else if self.config.is_some() && !row.get::<String>(5)?.starts_with("entra:") {

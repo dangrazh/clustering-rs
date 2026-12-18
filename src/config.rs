@@ -45,6 +45,7 @@ pub fn base_path() -> &'static str {
 impl RuntimeConfig {
     pub fn from_env() -> Result<Self> {
         parse_base_path(&std::env::var("APP_BASE_PATH").unwrap_or_default())?;
+        crate::logging::parse_log_headers(std::env::var("APP_LOG_HEADERS").ok().as_deref())?;
         number("APP_JOB_RETENTION_DAYS", 7, 1, 365)?;
         number("APP_MAX_QUEUED_JOBS", 10, 1, 100)?;
         number("APP_JOB_TIMEOUT_SECONDS", 3600, 60, 86400)?;

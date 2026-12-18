@@ -28,6 +28,7 @@ The application does not have a development sign-in bypass. Without Entra config
 | `APP_LOG_LEVEL` | `ERROR`, `WARN`, `INFO`, `DEBUG`, or `TRACE` (case-insensitive); default `INFO` |
 | `APP_LOG_CONSOLE` | Write logs to standard error; `true` (default) or `false` |
 | `APP_LOG_FILE` | Optional append-only log file path; unset means no file output |
+| `APP_LOG_HEADERS` | `true` logs the headers of every request and response at INFO, to diagnose a proxy or sign-in; default `false` |
 | `RUST_LOG` | Optional advanced tracing filter, overriding `APP_LOG_LEVEL`, e.g. `info,incident_clustering_analyzer=debug` |
 | `ENTRA_TENANT_ID` | Company tenant UUID; required for sign-in |
 | `ENTRA_CLIENT_ID` | Application registration/client ID |
@@ -55,7 +56,7 @@ $env:APP_LOG_CONSOLE = 'true'
 cargo run --release
 ```
 
-Each entry includes a timestamp, severity, Rust module and event fields. ERROR records failures, WARN records recoverable problems, INFO records normal lifecycle/activity, DEBUG adds HTTP response status/timing, and TRACE includes request arrival events. Successful static asset requests, health checks, job-list/dashboard polling and presence heartbeats have response logs only at TRACE; their failed responses remain visible at DEBUG (server errors also log at ERROR). Shared-command outcomes remain at DEBUG and runtime metrics remain at INFO. HTTP timing measures response preparation, not completion of streamed downloads or SSE connections. Request logging omits query strings, headers and bodies. Advanced dependency logging can be verbose; restrict access to diagnostic logs.
+Each entry includes a timestamp, severity, Rust module and event fields. ERROR records failures, WARN records recoverable problems, INFO records normal lifecycle/activity, DEBUG adds HTTP response status/timing, and TRACE includes request arrival events. Successful static asset requests, health checks, job-list/dashboard polling and presence heartbeats have response logs only at TRACE; their failed responses remain visible at DEBUG (server errors also log at ERROR). Shared-command outcomes remain at DEBUG and runtime metrics remain at INFO. HTTP timing measures response preparation, not completion of streamed downloads or SSE connections. Request logging omits query strings and bodies, and headers unless `APP_LOG_HEADERS=true`. Header logs show paths as the proxy sent them and cookie names and attributes; cookie values, credentials and tokens appear only as a length and fingerprint (equal values have equal fingerprints). Other headers are logged as they are, which can include user names and addresses added by a proxy, so turn this off after diagnosis. At DEBUG, a rejected session also logs its reason. Advanced dependency logging can be verbose; restrict access to diagnostic logs.
 
 Clustering workers inherit the logging settings and keep their stdout progress protocol separate from logs. File output appends across restarts, with no built-in rotation or retention. Schedule log rotation/retention in the hosting environment; restart the application after renaming a log file so it opens the new file. Configuration changes also require a restart.
 
