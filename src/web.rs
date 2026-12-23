@@ -603,13 +603,7 @@ async fn handle(request: Request<Incoming>, mut state: WebState) -> Result<Respo
             worksheet_endpoint(&uri, state).await
         }
         (Method::GET, path) if path.starts_with("/api/jobs/") && path.ends_with("/events") => {
-            let cookies = request
-                .headers()
-                .get(header::COOKIE)
-                .and_then(|v| v.to_str().ok())
-                .unwrap_or("")
-                .to_owned();
-            events_endpoint(path, state, cookies)
+            events_endpoint(path, state, request.headers().clone())
         }
         (Method::GET, path) if path.starts_with("/api/jobs/") && path.ends_with("/result") => {
             result_endpoint(path, state).await
@@ -954,7 +948,7 @@ async fn restore_session_endpoint(
     review_api::restore(request, state).await
 }
 
-fn events_endpoint(path: &str, state: WebState, cookies: String) -> Result<Response<BoxBody>> {
+fn events_endpoint(path: &str, state: WebState, headers: http::HeaderMap) -> Result<Response<BoxBody>> {
     let job_id = path
         .trim_start_matches("/api/jobs/")
         .trim_end_matches("/events")
@@ -982,13 +976,13 @@ fn events_endpoint(path: &str, state: WebState, cookies: String) -> Result<Respo
 
     let initial = stream::iter(initial_events.map(sse_frame));
     let live = stream::unfold(
-        (receiver, state, cookies),
-        |(mut receiver, state, cookies)| async move {
-            if state.inner.auth.session(&cookies).await.is_err() {
+        (receiver, state, headers),
+        |(mut receiver, state, headers)| async move {
+            if state.inner.auth.session(&headers).await.is_err() {
                 return None;
             }
             match tokio::time::timeout(std::time::Duration::from_secs(5), receiver.recv()).await {
-                Ok(Ok(event)) => Some((sse_frame(event), (receiver, state, cookies))),
+                Ok(Ok(event)) => Some((sse_frame(event), (receiver, state, headers))),
                 Ok(Err(broadcast::error::RecvError::Lagged(_))) => Some((
                     sse_frame(ProgressEvent {
                         kind: "status".to_owned(),
@@ -998,12 +992,12 @@ fn events_endpoint(path: &str, state: WebState, cookies: String) -> Result<Respo
                         progress: None,
                         result_summary: None,
                     }),
-                    (receiver, state, cookies),
+                    (receiver, state, headers),
                 )),
                 Ok(Err(broadcast::error::RecvError::Closed)) => None,
                 Err(_) => Some((
                     Ok(Frame::data(Bytes::from_static(b": heartbeat\n\n"))),
-                    (receiver, state, cookies),
+                    (receiver, state, headers),
                 )),
             }
         },

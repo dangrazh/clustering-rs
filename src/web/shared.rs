@@ -40,12 +40,7 @@ pub(super) fn error_response(error: &anyhow::Error) -> Response<BoxBody> {
     json_error(status, error.to_string())
 }
 pub(super) async fn authorize(request: &Request<Incoming>, state: &mut WebState) -> Result<()> {
-    let cookies = request
-        .headers()
-        .get(header::COOKIE)
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("");
-    let session = state.inner.auth.session(cookies).await?;
+    let session = state.inner.auth.session(request.headers()).await?;
     anyhow::ensure!(session.role.permits(request.method(), request.uri().path()), AppError::Forbidden);
     if !matches!(*request.method(), Method::GET | Method::HEAD) {
         check_csrf(request, &session)?;
@@ -119,6 +114,10 @@ pub(super) async fn auth_route(
         .and_then(|v| v.to_str().ok())
         .unwrap_or("");
     let (location, cookie_value) = match (request.method(), request.uri().path()) {
+        // Behind a signing-in proxy there is nothing to do: the proxy signs the user in again.
+        (&Method::GET, "/auth/login" | "/login") if state.inner.auth.proxy.is_some() => {
+            ("/".into(), state.inner.auth.session_cookie("", 0))
+        }
         (&Method::GET, "/auth/login" | "/login") => state.inner.auth.login()?,
         (&Method::GET, "/auth/callback") => {
             let query = parse_query(request.uri().query());
@@ -134,7 +133,7 @@ pub(super) async fn auth_route(
             ("/".into(), token)
         }
         (&Method::POST, "/auth/logout") => {
-            let session = state.inner.auth.session(cookies).await?;
+            let session = state.inner.auth.session(request.headers()).await?;
             check_csrf(&request, &session)?;
             state.inner.auth.logout(cookies).await?;
             ("/".into(), state.inner.auth.session_cookie("", 0))
@@ -271,13 +270,7 @@ pub(super) async fn route(
             let session = state
                 .inner
                 .auth
-                .session(
-                    request
-                        .headers()
-                        .get(header::COOKIE)
-                        .and_then(|v| v.to_str().ok())
-                        .unwrap_or(""),
-                )
+                .session(request.headers())
                 .await?;
             return json_response(StatusCode::OK, &session);
         }
@@ -773,12 +766,7 @@ fn portable(snapshot: &serde_json::Value) -> Result<PortableMeta> {
     Ok(meta)
 }
 async fn changes(request: Request<Incoming>, state: WebState) -> Result<Response<BoxBody>> {
-    let cookies = request
-        .headers()
-        .get(header::COOKIE)
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("")
-        .to_owned();
+    let headers = request.headers().clone();
     let previous = request
         .headers()
         .get("last-event-id")
@@ -799,7 +787,7 @@ async fn changes(request: Request<Incoming>, state: WebState) -> Result<Response
         user: state.user.as_ref().map(|u| u.id.clone()).unwrap_or_default(),
         admin: state.role == crate::auth::Role::SysAdmin,
         state,
-        cookies,
+        headers,
         receiver,
         after,
         catch_up: after < current,
@@ -828,7 +816,8 @@ const CATCH_UP_PAGE: usize = 100;
 /// connecting late or falling behind.
 struct ChangeStream {
     state: WebState,
-    cookies: String,
+    /// The request's headers, to check on each heartbeat that its user is still signed in.
+    headers: http::HeaderMap,
     user: String,
     admin: bool,
     receiver: tokio::sync::broadcast::Receiver<Arc<crate::storage::Change>>,
@@ -888,7 +877,7 @@ impl ChangeStream {
                     Err(RecvError::Closed) => return None,
                 },
                 _ = self.heartbeat.tick() => {
-                    if self.state.inner.auth.session(&self.cookies).await.is_err() {
+                    if self.state.inner.auth.session(&self.headers).await.is_err() {
                         return None;
                     }
                     return Some(": heartbeat\n\n".into());

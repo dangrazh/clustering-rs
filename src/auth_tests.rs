@@ -21,29 +21,29 @@ async fn allowlist_identity_reload_and_validation() -> Result<()> {
     assert!(auth.email_login("unknown@example.invalid").await.is_err());
     let first = auth.email_login("ALICE@example.invalid ").await?;
     assert!(first.contains("; Secure;"));
-    let a = auth.session(&first).await?;
+    let a = auth.cookie_session(&first).await?;
     assert_eq!(a.role, Role::User);
     for role in ["SysAdmin", "Read Only User"] {
         std::fs::write(&path, serde_json::to_vec(&json!([{"email":"alice@example.invalid","name":"Alice Reviewer","role":role}]))?)?;
-        assert_eq!(serde_json::to_value(auth.session(&first).await?.role)?, role);
+        assert_eq!(serde_json::to_value(auth.cookie_session(&first).await?.role)?, role);
     }
     let second = auth.email_login("alice@example.invalid").await?;
-    assert_eq!(a.user.id, auth.session(&second).await?.user.id);
+    assert_eq!(a.user.id, auth.cookie_session(&second).await?.user.id);
     assert_eq!(a.user.name, "Alice Reviewer");
     std::fs::write(
         &path,
         r#"[{"email":"alice@example.invalid","name":"Updated Name"}]"#,
     )?;
-    assert_eq!(auth.session(&first).await?.user.name, "Updated Name");
+    assert_eq!(auth.cookie_session(&first).await?.user.name, "Updated Name");
     assert_eq!(
-        auth.session(&auth.email_login("alice@example.invalid").await?)
+        auth.cookie_session(&auth.email_login("alice@example.invalid").await?)
             .await?
             .user
             .id,
         a.user.id
     );
     std::fs::write(&path, "[]")?;
-    assert!(auth.session(&first).await.is_err());
+    assert!(auth.cookie_session(&first).await.is_err());
     for invalid in [
         r#"[{"email":"a@example.invalid","name":"A"},{"email":"A@example.invalid","name":"B"}]"#,
         r#"[{"email":"bad","name":"Name"}]"#,
@@ -55,7 +55,7 @@ async fn allowlist_identity_reload_and_validation() -> Result<()> {
         assert!(Auth::with_allowlist(store.clone(), config.clone())
             .await
             .is_err());
-        assert!(auth.session(&first).await.is_err());
+        assert!(auth.cookie_session(&first).await.is_err());
     }
     std::fs::remove_file(&path)?;
     assert!(auth.email_login("alice@example.invalid").await.is_err());
@@ -144,7 +144,7 @@ async fn sessions_are_opaque_revocable_and_independent_of_email_changes() -> Res
     assert!(auth.login().is_err());
     let token = auth.issue(&user, 300).await?;
     let cookies = format!("app_session={token}");
-    let session = auth.session(&cookies).await?;
+    let session = auth.cookie_session(&cookies).await?;
     assert_eq!(session.user.id, user.id);
     assert!(!session.csrf.is_empty());
     let updated = store
@@ -152,16 +152,148 @@ async fn sessions_are_opaque_revocable_and_independent_of_email_changes() -> Res
         .await?;
     assert_eq!(updated.id, user.id);
     assert_eq!(
-        auth.session(&cookies).await?.user.email,
+        auth.cookie_session(&cookies).await?.user.email,
         "new@example.invalid"
     );
-    assert!(auth.session("app_session=forged").await.is_err());
+    assert!(auth.cookie_session("app_session=forged").await.is_err());
     let expired = auth.issue(&user, -1).await?;
     assert!(auth
-        .session(&format!("app_session={expired}"))
+        .cookie_session(&format!("app_session={expired}"))
         .await
         .is_err());
     auth.logout(&cookies).await?;
-    assert!(auth.session(&cookies).await.is_err());
+    assert!(auth.cookie_session(&cookies).await.is_err());
+    Ok(())
+}
+
+/// The JWKS of auth_fixtures/test-only-public.pem, as an issuer would publish it.
+const TEST_JWKS: &str = r#"{"keys":[{"kty":"RSA","use":"sig","alg":"RS256","kid":"test-only-key","n":"pwFVnjMP2eLtf_Lmt6Zfn1sbo8VJYgVc43bezr-iNb_Ymi4FyzB9KtGABki2M90bDOWjFzwlP8coaqNojfirSX6nBKWClUqLbNXmuf8gMTebwF7kC7d4KdwRZTSgSKU61a8aNNC5TtjfwTufllQnSSeMWEFvMOX59csXe29kTLMxKreYqdSQ337Qy-BZ7dhtATgtwFrYZdy1YvAAlmCptf2sBpxxzcut1ssmeqGJjq8OMkwFJ9tF8ADdMfgwHPKze_2VwVDvymaBjUfTUbp5QETloZFxbvnC-1ARFJw4fyvuvOavl08XH3JDaRlJGS053uoP1Ryo8Z_-HkPFo3w0GQ","e":"AQAB"}]}"#;
+/// Serves the test-only JWKS like an issuer, counting how often it is fetched.
+async fn jwks_server() -> Result<(String, Arc<std::sync::atomic::AtomicUsize>)> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let url = format!("http://{}/keys", listener.local_addr()?);
+    let fetched = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let count = fetched.clone();
+    tokio::spawn(async move {
+        let body = TEST_JWKS;
+        while let Ok((mut stream, _)) = listener.accept().await {
+            count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let mut request = [0u8; 4096];
+            let _ = stream.read(&mut request).await;
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = stream.write_all(response.as_bytes()).await;
+        }
+    });
+    Ok((url, fetched))
+}
+fn proxy_config(jwks_url: String) -> ProxyJwtConfig {
+    ProxyJwtConfig {
+        issuer: "https://issuer.example".into(),
+        audience: "00000000-0000-4000-8000-000000000009".into(),
+        jwks_url,
+    }
+}
+fn proxy_claims() -> Value {
+    json!({"iss":"https://issuer.example","aud":"00000000-0000-4000-8000-000000000009",
+        "email":" Alice@Example.invalid ","given_name":"Alice","family_name":"Example",
+        "roles":["ignored"],"nbf":now()-10,"exp":now()+300})
+}
+fn bearer(claims: &Value, kid: &str, alg: Algorithm) -> Result<http::HeaderMap> {
+    let mut header = Header::new(alg);
+    header.kid = Some(kid.into());
+    let key = match alg {
+        Algorithm::HS256 => EncodingKey::from_secret(b"guessed"),
+        _ => EncodingKey::from_rsa_pem(include_bytes!("auth_fixtures/test-only-private.pem"))?,
+    };
+    let mut headers = http::HeaderMap::new();
+    headers.insert(
+        http::header::AUTHORIZATION,
+        format!("Bearer {}", encode(&header, claims, &key)?).parse()?,
+    );
+    Ok(headers)
+}
+#[tokio::test]
+async fn proxy_tokens_sign_users_in_with_a_stable_csrf_token() -> Result<()> {
+    use std::sync::atomic::Ordering::SeqCst;
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(dir.path(), 4).await?;
+    let (url, fetched) = jwks_server().await?;
+    let auth = Auth::with_proxy(store.clone(), proxy_config(url.clone()), None)?;
+    let first = auth.session(&bearer(&proxy_claims(), "test-only-key", Algorithm::RS256)?).await?;
+    assert_eq!(first.user.email, "alice@example.invalid");
+    assert_eq!(first.user.name, "Alice Example");
+    assert!(first.by_proxy);
+    assert_eq!(serde_json::to_value(&first)?["signedInByProxy"], json!(true));
+    // A renewed token is the same user with the same CSRF token, also after a restart.
+    let mut renewed = proxy_claims();
+    renewed["exp"] = json!(now() + 600);
+    renewed["given_name"] = json!("Alicia");
+    let second = auth.session(&bearer(&renewed, "test-only-key", Algorithm::RS256)?).await?;
+    assert_eq!((second.user.id.as_str(), second.csrf.as_str()), (first.user.id.as_str(), first.csrf.as_str()));
+    assert_eq!(second.user.name, "Alicia Example");
+    let restarted = Auth::with_proxy(store.clone(), proxy_config(url.clone()), None)?;
+    let third = restarted.session(&bearer(&renewed, "test-only-key", Algorithm::RS256)?).await?;
+    assert_eq!(third.csrf, first.csrf);
+    assert_eq!(fetched.load(SeqCst), 2, "keys are fetched once per process");
+    // The name falls back to the email address.
+    let mut nameless = proxy_claims();
+    nameless["email"] = json!("bob@example.invalid");
+    nameless.as_object_mut().unwrap().remove("given_name");
+    nameless.as_object_mut().unwrap().remove("family_name");
+    assert_eq!(
+        auth.session(&bearer(&nameless, "test-only-key", Algorithm::RS256)?).await?.user.name,
+        "bob@example.invalid"
+    );
+
+    let unauthorized = |result: Result<Session>| {
+        matches!(result.err().and_then(|e| e.downcast::<AppError>().ok()), Some(AppError::Unauthorized))
+    };
+    assert!(unauthorized(auth.session(&http::HeaderMap::new()).await));
+    let mut cookie_only = http::HeaderMap::new();
+    cookie_only.insert(http::header::COOKIE, "app_session=forged".parse()?);
+    assert!(unauthorized(auth.session(&cookie_only).await));
+    let mut garbage = http::HeaderMap::new();
+    garbage.insert(http::header::AUTHORIZATION, "Bearer not-a-token".parse()?);
+    assert!(unauthorized(auth.session(&garbage).await));
+    for (field, bad) in [
+        ("iss", json!("https://attacker.invalid")),
+        ("aud", json!("00000000-0000-4000-8000-000000000001")),
+        ("exp", json!(now() - 120)),
+        ("nbf", json!(now() + 120)),
+        ("email", json!("not-an-email")),
+    ] {
+        let mut claims = proxy_claims();
+        claims[field] = bad;
+        assert!(unauthorized(auth.session(&bearer(&claims, "test-only-key", Algorithm::RS256)?).await), "accepted invalid {field}");
+    }
+    for field in ["iss", "aud", "exp", "email"] {
+        let mut claims = proxy_claims();
+        claims.as_object_mut().unwrap().remove(field);
+        assert!(unauthorized(auth.session(&bearer(&claims, "test-only-key", Algorithm::RS256)?).await), "accepted missing {field}");
+    }
+    assert!(unauthorized(auth.session(&bearer(&proxy_claims(), "test-only-key", Algorithm::HS256)?).await));
+    // An unknown key refreshes the keys, at most once a minute.
+    let before = fetched.load(SeqCst);
+    assert!(unauthorized(auth.session(&bearer(&proxy_claims(), "other-key", Algorithm::RS256)?).await));
+    assert_eq!(fetched.load(SeqCst), before, "keys fetched less than a minute ago");
+    auth.keys.write().await.as_mut().unwrap().fetched -= 120;
+    assert!(unauthorized(auth.session(&bearer(&proxy_claims(), "other-key", Algorithm::RS256)?).await));
+    assert!(unauthorized(auth.session(&bearer(&proxy_claims(), "third-key", Algorithm::RS256)?).await));
+    assert_eq!(fetched.load(SeqCst), before + 1);
+    Ok(())
+}
+#[tokio::test]
+async fn unreachable_proxy_keys_are_an_error_not_a_sign_out() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(dir.path(), 4).await?;
+    let auth = Auth::with_proxy(store, proxy_config("http://127.0.0.1:9/keys".into()), None)?;
+    let result = auth.session(&bearer(&proxy_claims(), "test-only-key", Algorithm::RS256)?).await;
+    let error = result.err().context("signed in without keys")?;
+    assert!(error.downcast_ref::<AppError>().is_none(), "{error}");
+    assert!(error.to_string().contains("Cannot load the signing keys"));
     Ok(())
 }

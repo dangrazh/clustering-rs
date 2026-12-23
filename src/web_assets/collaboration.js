@@ -34,6 +34,7 @@ export async function initializeCollaboration(){
     const session=await json("api/me");state.user=session.user;state.csrf=session.csrf;
     initializeAdmin(session.role || "User");
     document.getElementById("signedInUser").textContent=session.user.name;
+    document.getElementById("signOut").hidden=!!session.signedInByProxy;
     state.users=await json("api/users");
   }catch{
     bar.replaceChildren();const link=document.createElement("a");link.href="auth/login";link.textContent="Sign in";link.className="button primary";bar.append(link);

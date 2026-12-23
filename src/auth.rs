@@ -120,6 +120,55 @@ impl EntraConfig {
         }))
     }
 }
+/// APP_AUTH_MODE=proxy-jwt: a reverse proxy signs users in and passes a signed JWT in the
+/// Authorization header of every request; the app verifies it against the issuer's keys.
+#[derive(Clone)]
+pub struct ProxyJwtConfig {
+    pub issuer: String,
+    pub audience: String,
+    pub jwks_url: String,
+}
+impl ProxyJwtConfig {
+    pub fn from_env() -> Result<Self> {
+        let get = |k: &str| {
+            std::env::var(k)
+                .ok()
+                .map(|v| v.trim().to_owned())
+                .filter(|v| !v.is_empty())
+                .with_context(|| format!("{k} is required when APP_AUTH_MODE is proxy-jwt"))
+        };
+        let jwks_url = get("APP_JWT_JWKS_URL")?;
+        ensure!(
+            url::Url::parse(&jwks_url).is_ok_and(|u| {
+                u.scheme() == "https"
+                    || u.scheme() == "http"
+                        && matches!(u.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"))
+            }),
+            "APP_JWT_JWKS_URL must be an https:// URL (http:// only on this machine)"
+        );
+        Ok(Self {
+            issuer: get("APP_JWT_ISSUER")?,
+            audience: get("APP_JWT_AUDIENCE")?,
+            jwks_url,
+        })
+    }
+}
+/// Public keys from a JWKS URL; refreshed hourly, or sooner when a token names an unknown key.
+struct SigningKeys {
+    url: String,
+    fetched: i64,
+    keys: JwkSet,
+}
+#[derive(Deserialize)]
+struct ProxyClaims {
+    #[serde(default)]
+    email: String,
+    #[serde(default)]
+    given_name: String,
+    #[serde(default)]
+    family_name: String,
+    exp: i64,
+}
 struct Pending {
     verifier: String,
     nonce: String,
@@ -131,7 +180,12 @@ pub struct Auth {
     store: Arc<Store>,
     client: reqwest::Client,
     pending: Mutex<HashMap<String, Pending>>,
-    keys: tokio::sync::RwLock<Option<(i64, JwkSet)>>,
+    keys: tokio::sync::RwLock<Option<SigningKeys>>,
+    pub proxy: Option<ProxyJwtConfig>,
+    /// Verified proxy tokens (by digest) and the session they stand for, until the given time.
+    proxy_sessions: Mutex<HashMap<String, (i64, Session)>>,
+    /// Serializes creating a proxy user's CSRF token, so that each user has exactly one.
+    proxy_csrf: tokio::sync::Mutex<()>,
 }
 #[derive(Clone, Serialize)]
 pub struct Session {
@@ -139,6 +193,9 @@ pub struct Session {
     pub user: User,
     pub csrf: String,
     pub expires: i64,
+    /// Signed in by the reverse proxy (proxy-jwt): the app has no sign-in or sign-out of its own.
+    #[serde(rename = "signedInByProxy")]
+    pub by_proxy: bool,
 }
 #[derive(Clone, Deserialize)]
 struct Claims {
@@ -185,7 +242,8 @@ impl Auth {
                 )
                 .await
             }
-            _ => anyhow::bail!("APP_AUTH_MODE must be entra or allowlist"),
+            "proxy-jwt" => Self::with_proxy(store, ProxyJwtConfig::from_env()?, ca_bundle()?),
+            _ => anyhow::bail!("APP_AUTH_MODE must be entra, allowlist or proxy-jwt"),
         }
     }
     pub async fn with_allowlist(store: Arc<Store>, config: AllowlistConfig) -> Result<Self> {
@@ -196,6 +254,23 @@ impl Auth {
         config.users().await?;
         let mut auth = Self::new(store, None)?;
         auth.allowlist = Some(config);
+        Ok(auth)
+    }
+    /// `ca` adds trusted root certificates (PEM) for the JWKS URL, e.g. an internal company CA.
+    pub fn with_proxy(store: Arc<Store>, config: ProxyJwtConfig, ca: Option<Vec<u8>>) -> Result<Self> {
+        let mut auth = Self::new(store, None)?;
+        if let Some(pem) = ca {
+            let mut client = reqwest::Client::builder()
+                .timeout(Duration::from_secs(15))
+                .redirect(reqwest::redirect::Policy::none());
+            for certificate in reqwest::Certificate::from_pem_bundle(&pem)
+                .context("APP_JWT_CA_FILE must contain PEM certificates")?
+            {
+                client = client.add_root_certificate(certificate);
+            }
+            auth.client = client.build()?;
+        }
+        auth.proxy = Some(config);
         Ok(auth)
     }
     pub fn session_cookie(&self, token: &str, lifetime: i64) -> String {
@@ -229,6 +304,9 @@ impl Auth {
                 .build()?,
             pending: Mutex::new(HashMap::new()),
             keys: tokio::sync::RwLock::new(None),
+            proxy: None,
+            proxy_sessions: Mutex::new(HashMap::new()),
+            proxy_csrf: tokio::sync::Mutex::new(()),
         })
     }
     pub fn login(&self) -> Result<(String, String)> {
@@ -311,41 +389,16 @@ impl Auth {
             "Unsupported identity signature"
         );
         let kid = header.kid.context("Identity key missing")?;
-        let mut key = None;
-        for force in [false, true] {
-            if force
-                || self
-                    .keys
-                    .read()
-                    .await
-                    .as_ref()
-                    .is_none_or(|(expires, _)| *expires < now())
-            {
-                let keys: JwkSet = self
-                    .client
-                    .get(format!(
-                        "https://login.microsoftonline.com/{}/discovery/v2.0/keys",
-                        cfg.tenant
-                    ))
-                    .send()
-                    .await?
-                    .error_for_status()?
-                    .json()
-                    .await?;
-                *self.keys.write().await = Some((now() + 3600, keys));
-            }
-            key = self
-                .keys
-                .read()
-                .await
-                .as_ref()
-                .and_then(|(_, keys)| keys.find(&kid))
-                .cloned();
-            if key.is_some() {
-                break;
-            }
-        }
-        let key = DecodingKey::from_jwk(&key.context("Unknown identity key")?)?;
+        let key = self
+            .signing_key(
+                &format!(
+                    "https://login.microsoftonline.com/{}/discovery/v2.0/keys",
+                    cfg.tenant
+                ),
+                &kid,
+            )
+            .await?
+            .context("Unknown identity key")?;
         let (claims, email) = validate_identity(&token.id_token, &key, cfg, &pending.nonce)?;
         let user = self
             .store
@@ -379,7 +432,188 @@ impl Auth {
         .await?;
         Ok(token)
     }
-    pub async fn session(&self, cookies: &str) -> Result<Session> {
+    /// The key named `kid` from the JWKS at `url`. The keys are fetched at most hourly, or
+    /// when a token names an unknown key (rotation), then at most once a minute.
+    async fn signing_key(&self, url: &str, kid: &str) -> Result<Option<DecodingKey>> {
+        for refresh in [false, true] {
+            let fetch = match self.keys.read().await.as_ref() {
+                Some(keys) if keys.url == url => {
+                    if let Some(key) = keys.keys.find(kid).filter(|_| keys.fetched > now() - 3600) {
+                        return Ok(Some(DecodingKey::from_jwk(key)?));
+                    }
+                    keys.fetched <= now() - 3600 || (refresh && keys.fetched <= now() - 60)
+                }
+                _ => true,
+            };
+            if fetch {
+                let keys: JwkSet = self
+                    .client
+                    .get(url)
+                    .send()
+                    .await
+                    .and_then(|r| r.error_for_status())
+                    .with_context(|| format!("Cannot load the signing keys from {url}"))?
+                    .json()
+                    .await
+                    .with_context(|| format!("Invalid signing keys from {url}"))?;
+                *self.keys.write().await = Some(SigningKeys {
+                    url: url.to_owned(),
+                    fetched: now(),
+                    keys,
+                });
+            }
+        }
+        Ok(self
+            .keys
+            .read()
+            .await
+            .as_ref()
+            .filter(|keys| keys.url == url)
+            .and_then(|keys| keys.keys.find(kid))
+            .map(DecodingKey::from_jwk)
+            .transpose()?)
+    }
+    /// The signed-in user of a request: from the proxy's token in proxy-jwt mode, else from
+    /// the app_session cookie.
+    pub async fn session(&self, headers: &http::HeaderMap) -> Result<Session> {
+        let mut session = if self.proxy.is_some() {
+            self.proxy_session(headers).await?
+        } else {
+            let cookies = headers
+                .get(http::header::COOKIE)
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("");
+            return self.cookie_session(cookies).await;
+        };
+        session.role = self.role_from_file(&session.user.email).await?;
+        Ok(session)
+    }
+    async fn proxy_session(&self, headers: &http::HeaderMap) -> Result<Session> {
+        let cfg = self.proxy.as_ref().context("Proxy sign-in is not configured")?;
+        let token = headers
+            .get(http::header::AUTHORIZATION)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.trim().split_once(' '))
+            .filter(|(scheme, _)| scheme.eq_ignore_ascii_case("bearer"))
+            .map(|(_, token)| token.trim())
+            .filter(|token| !token.is_empty())
+            .ok_or_else(|| {
+                tracing::debug!("Not signed in: the request has no Authorization bearer token");
+                AppError::Unauthorized
+            })?;
+        let digest = digest(token.as_bytes());
+        if let Some((_, session)) = self
+            .proxy_sessions
+            .lock()
+            .unwrap()
+            .get(&digest)
+            .filter(|(until, _)| *until > now())
+        {
+            return Ok(session.clone());
+        }
+        let rejected = |reason: String| {
+            tracing::debug!(reason, "Not signed in: the Authorization token was rejected");
+            anyhow::Error::from(AppError::Unauthorized)
+        };
+        let header = decode_header(token).map_err(|e| rejected(e.to_string()))?;
+        if header.alg != Algorithm::RS256 {
+            return Err(rejected(format!("algorithm {:?} instead of RS256", header.alg)));
+        }
+        let kid = header.kid.ok_or_else(|| rejected("no kid in the token header".into()))?;
+        let key = self
+            .signing_key(&cfg.jwks_url, &kid)
+            .await
+            .inspect_err(|error| tracing::warn!(%error, "Proxy sign-in keys unavailable"))?
+            .ok_or_else(|| rejected(format!("key {kid} is not in the JWKS")))?;
+        let claims = validate_proxy_token(token, &key, cfg).map_err(|e| rejected(e.to_string()))?;
+        let email = claims.email.trim().to_lowercase();
+        let name = [claims.given_name.trim(), claims.family_name.trim()]
+            .into_iter()
+            .filter(|part| !part.is_empty())
+            .collect::<Vec<_>>()
+            .join(" ");
+        let name = if name.is_empty() { email.clone() } else { name };
+        let user = self.store.user(&format!("jwt:{email}"), &name, &email).await?;
+        let c = self.store.connect().await?;
+        let active = c
+            .query("SELECT active FROM users WHERE id=?", [user.id.as_str()])
+            .await?
+            .next()
+            .await?
+            .map(|row| row.get::<i64>(0))
+            .transpose()?;
+        if active != Some(1) {
+            tracing::debug!("Not signed in: the token's user is inactive");
+            return Err(AppError::Unauthorized.into());
+        }
+        let session = Session {
+            role: Role::User,
+            csrf: self.proxy_csrf(&user.id).await?,
+            user,
+            expires: claims.exp,
+            by_proxy: true,
+        };
+        // Verified again after 5 minutes at the latest, so deactivations take effect.
+        let mut cache = self.proxy_sessions.lock().unwrap();
+        cache.retain(|_, (until, _)| *until > now());
+        if cache.len() >= 10_000 {
+            cache.clear();
+        }
+        cache.insert(digest, (claims.exp.min(now() + 300), session.clone()));
+        Ok(session)
+    }
+    /// A proxy user's CSRF token, kept in a session row whose token is never handed out; it
+    /// stays the same across token renewals and restarts.
+    async fn proxy_csrf(&self, user: &str) -> Result<String> {
+        const LIFETIME: i64 = 30 * 86400;
+        let _one = self.proxy_csrf.lock().await;
+        let c = self.store.connect().await?;
+        let existing = c
+            .query(
+                "SELECT token,csrf,expires FROM sessions WHERE user_id=? AND expires>? ORDER BY expires DESC LIMIT 1",
+                params![user, now()],
+            )
+            .await?
+            .next()
+            .await?
+            .map(|row| Ok::<_, anyhow::Error>((row.get::<String>(0)?, row.get::<String>(1)?, row.get::<i64>(2)?)))
+            .transpose()?;
+        if let Some((_, csrf, expires)) = &existing
+            && *expires > now() + LIFETIME / 2
+        {
+            return Ok(csrf.clone());
+        }
+        let _m = self.store.maintenance.read().await;
+        let _p = self.store.writers.acquire().await?;
+        Ok(match existing {
+            Some((token, csrf, _)) => {
+                c.execute(
+                    "UPDATE sessions SET expires=? WHERE token=?",
+                    params![now() + LIFETIME, token],
+                )
+                .await?;
+                csrf
+            }
+            None => {
+                let csrf = id();
+                c.execute(
+                    "INSERT INTO sessions VALUES(?,?,?,?)",
+                    params![digest(id().as_bytes()), user, csrf.clone(), now() + LIFETIME],
+                )
+                .await?;
+                csrf
+            }
+        })
+    }
+    /// The role in APP_EMAIL_ALLOWLIST, where configured (the default role otherwise).
+    async fn role_from_file(&self, email: &str) -> Result<Role> {
+        let Some(path) = std::env::var_os("APP_EMAIL_ALLOWLIST") else {
+            return Ok(Role::default());
+        };
+        let config = AllowlistConfig { path: path.into(), session_seconds: 28800, secure_cookie: true };
+        Ok(config.users().await?.get(&email.to_lowercase()).map(|u| u.role).unwrap_or_default())
+    }
+    pub async fn cookie_session(&self, cookies: &str) -> Result<Session> {
         let token = cookie(cookies, "app_session").ok_or_else(|| {
             tracing::debug!("Not signed in: the request has no app_session cookie");
             AppError::Unauthorized
@@ -398,6 +632,7 @@ impl Auth {
             },
             csrf: row.get(3)?,
             expires: row.get(4)?,
+            by_proxy: false,
         };
         if let Some(config) = &self.allowlist {
             ensure!(
@@ -419,10 +654,7 @@ impl Auth {
             return Err(AppError::Unauthorized.into());
         }
         if self.allowlist.is_none() {
-            if let Some(path) = std::env::var_os("APP_EMAIL_ALLOWLIST") {
-                let config = AllowlistConfig { path: path.into(), session_seconds: 28800, secure_cookie: true };
-                session.role = config.users().await?.get(&session.user.email.to_lowercase()).map(|u| u.role).unwrap_or_default();
-            }
+            session.role = self.role_from_file(&session.user.email).await?;
         }
         Ok(session)
     }
@@ -447,6 +679,31 @@ pub fn cookie<'a>(header: &'a str, name: &str) -> Option<&'a str> {
             .filter(|(k, _)| *k == name)
             .map(|(_, v)| v)
     })
+}
+
+fn validate_proxy_token(token: &str, key: &DecodingKey, cfg: &ProxyJwtConfig) -> Result<ProxyClaims> {
+    let mut validation = Validation::new(Algorithm::RS256);
+    validation.set_audience(&[&cfg.audience]);
+    validation.set_issuer(&[&cfg.issuer]);
+    validation.validate_nbf = true;
+    validation.set_required_spec_claims(&["exp", "iss", "aud"]);
+    let claims = decode::<ProxyClaims>(token, key, &validation)?.claims;
+    ensure!(
+        crate::workflow::valid_email(claims.email.trim()),
+        "the token has no valid email claim"
+    );
+    Ok(claims)
+}
+
+/// APP_JWT_CA_FILE: extra trusted root certificates (PEM) for the JWKS URL.
+fn ca_bundle() -> Result<Option<Vec<u8>>> {
+    std::env::var_os("APP_JWT_CA_FILE")
+        .filter(|path| !path.is_empty())
+        .map(|path| {
+            std::fs::read(&path)
+                .with_context(|| format!("Cannot read APP_JWT_CA_FILE {}", std::path::Path::new(&path).display()))
+        })
+        .transpose()
 }
 
 fn validate_identity(

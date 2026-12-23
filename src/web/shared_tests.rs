@@ -114,7 +114,7 @@ async fn role_authorization_and_live_demotion_cover_admin_and_read_only_requests
     let (dir,state,base,token,_) = fixture_mode(true).await?;
     let client = reqwest::Client::new();
     let cookie = format!("app_session={token}");
-    let session = state.inner.auth.session(&cookie).await?;
+    let session = state.inner.auth.cookie_session(&cookie).await?;
     let write_role = |role: &str| std::fs::write(dir.path().join("allowed-users.json"), serde_json::to_vec(&json!([{"email":"alice@example.invalid","name":"Alice","role":role}])).unwrap());
     assert_eq!(client.get(format!("{base}/api/admin/status")).header(header::COOKIE,&cookie).send().await?.status(),403);
     write_role("SysAdmin")?;
@@ -203,7 +203,7 @@ async fn email_sign_in_uses_allowlist_name_and_protects_session_routes() -> Resu
     assert!(logged_out.headers()[header::SET_COOKIE]
         .to_str()?
         .contains("Max-Age=0"));
-    assert!(state.inner.auth.session(&cookies).await.is_err());
+    assert!(state.inner.auth.cookie_session(&cookies).await.is_err());
     Ok(())
 }
 #[tokio::test]
@@ -212,8 +212,8 @@ async fn authenticated_import_central_save_two_user_review_and_export() -> Resul
     let client = reqwest::Client::new();
     let ac = format!("app_session={alice}");
     let bc = format!("app_session={bob}");
-    let a = state.inner.auth.session(&ac).await?;
-    let b = state.inner.auth.session(&bc).await?;
+    let a = state.inner.auth.cookie_session(&ac).await?;
+    let b = state.inner.auth.cookie_session(&bc).await?;
     assert_eq!(
         client
             .get(format!("{base}/api/analyses"))
@@ -355,7 +355,7 @@ async fn run_browser_fixture(large: bool, series: bool) -> Result<()> {
     let user = state
         .inner
         .auth
-        .session(&format!("app_session={alice}"))
+        .cookie_session(&format!("app_session={alice}"))
         .await?
         .user;
     let mut run = fixtures::run(if large { 150_000 } else { 1200 });
@@ -439,7 +439,7 @@ async fn supervised_child_publishes_reopenable_result() -> Result<()> {
     let user = state
         .inner
         .auth
-        .session(&format!("app_session={alice}"))
+        .cookie_session(&format!("app_session={alice}"))
         .await?
         .user;
     let run = fixtures::run(20);
@@ -495,7 +495,7 @@ async fn series_http_historical_insertion_replacement_and_access() -> Result<()>
     let (_dir, state, base, alice, bob) = fixture().await?;
     let client = reqwest::Client::new();
     let cookie = format!("app_session={alice}");
-    let session = state.inner.auth.session(&cookie).await?;
+    let session = state.inner.auth.cookie_session(&cookie).await?;
     assert_eq!(
         client
             .get(format!("{base}/api/series"))
@@ -700,7 +700,7 @@ async fn series_http_historical_insertion_replacement_and_access() -> Result<()>
     let bob_session = state
         .inner
         .auth
-        .session(&format!("app_session={bob}"))
+        .cookie_session(&format!("app_session={bob}"))
         .await?;
     state
         .inner
@@ -758,8 +758,8 @@ async fn regenerating_titles_keeps_renames_and_respects_owners_and_series() -> R
         ]))?,
     )?;
     let client = reqwest::Client::new();
-    let a = state.inner.auth.session(&format!("app_session={alice}")).await?;
-    let b = state.inner.auth.session(&format!("app_session={bob}")).await?;
+    let a = state.inner.auth.cookie_session(&format!("app_session={alice}")).await?;
+    let b = state.inner.auth.cookie_session(&format!("app_session={bob}")).await?;
     let saved = |name: &'static str| {
         let state = state.clone();
         let user = a.user.clone();
@@ -853,8 +853,8 @@ async fn static_data_join_deletion_and_catalog_views() -> Result<()> {
         ]))?,
     )?;
     let client = reqwest::Client::new();
-    let a = state.inner.auth.session(&format!("app_session={alice}")).await?;
-    let b = state.inner.auth.session(&format!("app_session={bob}")).await?;
+    let a = state.inner.auth.cookie_session(&format!("app_session={alice}")).await?;
+    let b = state.inner.auth.cookie_session(&format!("app_session={bob}")).await?;
     let get = |token: &str, path: &str| {
         client
             .get(format!("{base}{path}"))

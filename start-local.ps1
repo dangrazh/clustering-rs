@@ -12,7 +12,7 @@ $env:APP_BASE_PATH = '/app/EOA/incident-clustering-analyzer'
 $env:APP_LOG_LEVEL = 'DEBUG'
 $env:APP_LOG_FILE = 'C:\codex\clustering-web\target\log\application_log.log'
 $env:APP_LOG_CONSOLE = 'true'
-$env:APP_LOG_HEADERS= 'true'
+$env:APP_LOG_HEADERS = 'true'
 
 Push-Location $PSScriptRoot
 try {
