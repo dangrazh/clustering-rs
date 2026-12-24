@@ -2,6 +2,7 @@ import {state} from "./state.js";
 import {request} from "./api.js";
 import {askDialog,showStep} from "./ui.js";
 import {staticDataSection} from "./static-data.js";
+import {userAdminSection} from "./user-admin.js";
 const post=value=>({method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(value||{})});
 async function json(url,options){const r=await request(url,options);const v=await r.json();if(!r.ok)throw Error(v.error||r.statusText);return v;}
 function el(tag,text,cls){const e=document.createElement(tag);if(text!=null)e.textContent=text;if(cls)e.className=cls;return e;}
@@ -26,7 +27,7 @@ export function initializeAdmin(role){
  const staticData=staticDataSection();
  const nav=button("Sysadmin",()=>{showStep("sysadmin");refresh();staticData.refresh();});nav.dataset.step="sysadmin";document.getElementById("mainNav").append(nav);
  const pane=el("section",null,"screen");pane.id="sysadmin";
- pane.append(el("h2","System administration"),el("p","Inspect active storage and transfer the complete dataset. Export and activation briefly stop and reopen the service after current work finishes."));
+ pane.append(el("h2","System administration"),userAdminSection(),el("p","Inspect active storage and transfer the complete dataset. Export and activation briefly stop and reopen the service after current work finishes."));
  const toolbar=el("div",null,"toolbar"),error=el("p","","workflow-error"),summary=el("div",null,"admin-summary"),operation=el("div",null,"admin-operation"),inventory=el("div",null,"table-wrap");error.setAttribute("role","alert");
  const search=document.createElement("input");search.type="search";search.placeholder="Search saved analyses";search.setAttribute("aria-label","Search saved analyses");
  let report=null,current=null,busy=false,lastState="";

@@ -1,6 +1,7 @@
 use crate::config::AppConfig;
 mod jobs_runtime;
 mod admin;
+mod user_admin;
 mod review_api;
 mod rows_api;
 mod shared;
@@ -562,6 +563,7 @@ async fn handle(request: Request<Incoming>, mut state: WebState) -> Result<Respo
         (Method::GET, "/list-ui.js") => Ok(text_response(StatusCode::OK, "text/javascript; charset=utf-8", include_str!("web_assets/list-ui.js"))),
         (Method::GET, "/catalog.js") => Ok(text_response(StatusCode::OK, "text/javascript; charset=utf-8", include_str!("web_assets/catalog.js"))),
         (Method::GET, "/guided.js") => Ok(text_response(StatusCode::OK, "text/javascript; charset=utf-8", include_str!("web_assets/guided.js"))),
+        (Method::GET, "/user-admin.js") => Ok(text_response(StatusCode::OK, "text/javascript; charset=utf-8", include_str!("web_assets/user-admin.js"))),
         (Method::GET, "/static-data.js") => Ok(text_response(StatusCode::OK, "text/javascript; charset=utf-8", include_str!("web_assets/static-data.js"))),
         (Method::GET, "/dashboard.js") => Ok(text_response(
             StatusCode::OK,

@@ -6,6 +6,9 @@ pub(super) async fn route(
     request: Request<Incoming>,
     state: WebState,
 ) -> Result<Response<BoxBody>> {
+    if request.uri().path() == "/api/admin/users" {
+        return super::user_admin::route(request, state).await;
+    }
     let root = state.inner.store.root.clone();
     let dir = m::directory(&root)?;
     tokio::fs::create_dir_all(&dir).await?;

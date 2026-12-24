@@ -1459,3 +1459,26 @@ footer {
 .quick-pivot .pivot-workspace { min-height: 0; }
 .quick-pivot .pivot-table { flex: 1; min-height: 0; }
 @media (max-width: 800px) { .people-lists { grid-template-columns: 1fr; } }
+
+/* Sysadmin User Admin popup: the user list as a list or as JSON. */
+.user-admin-section { margin: 0 0 24px; }
+.user-admin-dialog { width: min(1000px, calc(100vw - 32px)); }
+.user-admin-dialog[open] { display: flex; flex-direction: column; gap: 12px; }
+.user-admin-dialog > p { margin: 0; }
+.user-admin-tabs { display: flex; gap: 0; }
+.user-admin-tabs button { border-radius: 0; }
+.user-admin-tabs button:first-child { border-radius: 6px 0 0 6px; }
+.user-admin-tabs button:last-child { border-radius: 0 6px 6px 0; margin-left: -1px; }
+.user-admin-tabs button[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: #fff; }
+.user-admin-list .toolbar { margin-bottom: 8px; }
+.user-admin-list input[type=search] { width: min(320px, 100%); }
+.user-admin-table { max-height: 52vh; overflow: auto; }
+.user-admin-table table { width: 100%; }
+.user-admin-table td { padding: 3px 6px; vertical-align: middle; }
+.user-admin-table td:nth-child(1) { width: 40%; }
+.user-admin-table td:nth-child(2) { width: 35%; }
+.user-admin-table td:nth-child(4) { width: 1%; white-space: nowrap; }
+.user-admin-table input, .user-admin-table select { width: 100%; min-width: 0; box-sizing: border-box; }
+.user-admin-table td.is-me { white-space: nowrap; }
+.user-admin-table td.is-me input { width: calc(100% - 3em); }
+.user-admin-text textarea { width: 100%; height: 52vh; box-sizing: border-box; font-family: ui-monospace, Consolas, monospace; font-size: var(--text-sm); border: 1px solid var(--line); border-radius: 6px; background: var(--panel); color: var(--ink); padding: 8px; resize: vertical; tab-size: 2; }

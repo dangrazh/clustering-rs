@@ -27,6 +27,9 @@ pub enum Role {
     ReadOnly,
 }
 impl Role {
+    fn is_user(&self) -> bool {
+        *self == Self::User
+    }
     pub fn permits(self, method: &http::Method, path: &str) -> bool {
         if path.starts_with("/api/admin/") || path.starts_with("/api/static-data") { return self == Self::SysAdmin; }
         if self != Self::ReadOnly { return true; }
@@ -42,13 +45,46 @@ impl Role {
     }
 }
 
-#[derive(Clone, Deserialize)]
+/// An entry of the user list (APP_EMAIL_ALLOWLIST), as stored in its JSON file.
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-struct AllowedUser {
-    email: String,
-    name: String,
-    #[serde(default)]
-    role: Role,
+pub struct AllowedUser {
+    pub email: String,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Role::is_user")]
+    pub role: Role,
+}
+/// The user list file's size limit.
+pub const ALLOWLIST_LIMIT: usize = 1024 * 1024;
+/// Checks a user list file and returns its entries in file order, emails trimmed and in
+/// lower case, names trimmed. Errors name the entry, for people editing the file.
+pub fn parse_allowlist(bytes: &[u8]) -> Result<Vec<AllowedUser>> {
+    ensure!(bytes.len() <= ALLOWLIST_LIMIT, "Email allowlist exceeds 1 MiB");
+    let entries: Vec<AllowedUser> = serde_json::from_slice(bytes)
+        .map_err(|e| anyhow::anyhow!("Invalid email allowlist JSON: {e}"))?;
+    let mut seen = std::collections::HashSet::new();
+    entries
+        .into_iter()
+        .enumerate()
+        .map(|(index, entry)| {
+            let number = index + 1;
+            let email = entry.email.trim().to_lowercase();
+            let name = entry.name.trim().to_owned();
+            ensure!(
+                crate::workflow::valid_email(&email),
+                "Entry {number}: “{email}” is not a valid email address"
+            );
+            ensure!(
+                !name.is_empty() && name.len() <= 200 && !name.chars().any(char::is_control),
+                "Entry {number} ({email}): the name must be 1–200 characters, without line breaks"
+            );
+            ensure!(
+                seen.insert(email.clone()),
+                "Entry {number}: {email} is listed more than once (capitalization is ignored)"
+            );
+            Ok(AllowedUser { email, name, role: entry.role })
+        })
+        .collect()
 }
 impl AllowlistConfig {
     async fn users(&self) -> Result<HashMap<String, AllowedUser>> {
@@ -57,28 +93,11 @@ impl AllowlistConfig {
             .await
             .context("Cannot read email allowlist")?;
         let mut bytes = Vec::new();
-        file.take(1024 * 1024 + 1).read_to_end(&mut bytes).await?;
-        ensure!(bytes.len() <= 1024 * 1024, "Email allowlist exceeds 1 MiB");
-        let entries: Vec<AllowedUser> =
-            serde_json::from_slice(&bytes).context("Invalid email allowlist JSON")?;
-        let mut users = HashMap::new();
-        for entry in entries {
-            let email = entry.email.trim().to_lowercase();
-            let name = entry.name.trim().to_owned();
-            ensure!(
-                crate::workflow::valid_email(&email),
-                "Invalid allowlist email"
-            );
-            ensure!(
-                !name.is_empty() && name.len() <= 200 && !name.chars().any(char::is_control),
-                "Invalid allowlist display name"
-            );
-            ensure!(
-                users.insert(email.clone(), AllowedUser { email, name, role: entry.role }).is_none(),
-                "Duplicate allowlist email (case-insensitive)"
-            );
-        }
-        Ok(users)
+        file.take(ALLOWLIST_LIMIT as u64 + 1).read_to_end(&mut bytes).await?;
+        Ok(parse_allowlist(&bytes)?
+            .into_iter()
+            .map(|user| (user.email.clone(), user))
+            .collect())
     }
 }
 
