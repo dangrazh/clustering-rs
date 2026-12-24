@@ -11,7 +11,7 @@ import { captureView } from "./view-state.js";
 import { listenForProgress } from "./analysis.js";
 import { askDialog, noticeDialog } from "./ui.js";
 
-async function json(url,options){const response=await request(url,options);const data=await response.json();if(!response.ok)throw new Error(data.error||response.statusText);return data;}
+async function json(url,options){const response=await request(url,options);const data=await response.json();if(!response.ok)throw Object.assign(new Error(data.error||response.statusText),{noAccess:response.status===403&&url==="api/me"});return data;}
 const post=value=>({method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(value)});
 let previousView="",viewBusy=false,saveCommand=null;
 const viewId=crypto.randomUUID();
@@ -36,8 +36,10 @@ export async function initializeCollaboration(){
     document.getElementById("signedInUser").textContent=session.user.name;
     document.getElementById("signOut").hidden=!!session.signedInByProxy;
     state.users=await json("api/users");
-  }catch{
-    bar.replaceChildren();const link=document.createElement("a");link.href="auth/login";link.textContent="Sign in";link.className="button primary";bar.append(link);
+  }catch(e){
+    bar.replaceChildren();
+    if(e.noAccess){bar.append(Object.assign(document.createElement("p"),{className:"workflow-error",textContent:e.message}));document.querySelector("main").inert=true;return;}
+    const link=document.createElement("a");link.href="auth/login";link.textContent="Sign in";link.className="button primary";bar.append(link);
     document.querySelector("main").inert=true;return;
   }
   initializeSeries(openAnalysis);

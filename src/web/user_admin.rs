@@ -43,7 +43,7 @@ async fn read(path: &Path) -> Result<Vec<u8>> {
 
 /// What the User Admin popup shows. A file that fails the checks (edited by hand) is still
 /// shown as text, with the problem, so it can be repaired.
-fn view(path: &Path, bytes: &[u8], me: &str) -> Value {
+fn view(path: &Path, bytes: &[u8], me: &str, listed_only: bool) -> Value {
     let (users, problem) = match parse_allowlist(bytes) {
         Ok(users) => (Some(users), None),
         Err(error) => (None, Some(error.to_string())),
@@ -57,6 +57,7 @@ fn view(path: &Path, bytes: &[u8], me: &str) -> Value {
         "users": users,
         "problem": problem,
         "me": me,
+        "listedOnly": listed_only,
     })
 }
 
@@ -91,6 +92,7 @@ async fn replace(path: &Path, bytes: &[u8]) -> Result<()> {
 pub(super) async fn route(request: Request<Incoming>, state: WebState) -> Result<Response<BoxBody>> {
     let me = state.user.as_ref().context("Not signed in")?.clone();
     let email = me.email.trim().to_lowercase();
+    let listed_only = state.inner.auth.proxy.as_ref().is_some_and(|p| p.listed_only);
     let Some(path) = configured() else {
         anyhow::ensure!(
             request.method() == Method::GET,
@@ -99,17 +101,17 @@ pub(super) async fn route(request: Request<Incoming>, state: WebState) -> Result
         return json_response(StatusCode::OK, &json!({"available": false}));
     };
     if request.method() == Method::GET {
-        return json_response(StatusCode::OK, &view(&path, &read(&path).await?, &email));
+        return json_response(StatusCode::OK, &view(&path, &read(&path).await?, &email, listed_only));
     }
     anyhow::ensure!(request.method() == Method::POST, "Unknown administrator operation");
     let save: Save = shared::body(request).await?;
-    let (view, count) = save_list(&path, &email, save).await?;
+    let (view, count) = save_list(&path, &email, save, listed_only).await?;
     tracing::info!(admin = %me.id, users = count, "User list saved");
     json_response(StatusCode::OK, &view)
 }
 
 /// Saves an edit by the SysAdmin `email`; returns the new view and the number of users.
-async fn save_list(path: &Path, email: &str, save: Save) -> Result<(Value, usize)> {
+async fn save_list(path: &Path, email: &str, save: Save, listed_only: bool) -> Result<(Value, usize)> {
     static ONE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     let _one = ONE.lock().await;
     let current = read(path).await?;
@@ -135,7 +137,7 @@ async fn save_list(path: &Path, email: &str, save: Save) -> Result<(Value, usize
         "You cannot remove yourself or your own SysAdmin role. Keep {email} as SysAdmin, or ask another SysAdmin to make this change."
     );
     replace(path, &bytes).await?;
-    Ok((view(path, &bytes, email), users.len()))
+    Ok((view(path, &bytes, email, listed_only), users.len()))
 }
 
 #[cfg(test)]
@@ -157,7 +159,7 @@ mod tests {
         let original = r#"[{"email":"admin@example.invalid","name":"Admin","role":"SysAdmin"}]"#;
         std::fs::write(&path, original)?;
         let me = "admin@example.invalid";
-        let first = view(&path, original.as_bytes(), me);
+        let first = view(&path, original.as_bytes(), me, false);
         assert_eq!(first["users"][0]["role"], "SysAdmin");
         assert!(first["problem"].is_null());
 
@@ -167,7 +169,7 @@ mod tests {
             {"email":" Bob@Example.invalid ","name":" Bob ","role":"User"},
             {"email":"carol@example.invalid","name":"Carol","role":"Read Only User"}
         ]);
-        let (saved, count) = save_list(&path, me, edit(first["version"].as_str().unwrap(), Some(users), None)).await?;
+        let (saved, count) = save_list(&path, me, edit(first["version"].as_str().unwrap(), Some(users), None), false).await?;
         assert_eq!(count, 3);
         let written = std::fs::read_to_string(&path)?;
         assert!(written.contains("\"email\": \"bob@example.invalid\",\n    \"name\": \"Bob\"\n  }"), "{written}");
@@ -176,7 +178,7 @@ mod tests {
         assert_eq!(saved["text"], written);
 
         // An edit based on an older version is refused, the file stays unchanged.
-        let stale = save_list(&path, me, edit(first["version"].as_str().unwrap(), None, Some("[]"))).await;
+        let stale = save_list(&path, me, edit(first["version"].as_str().unwrap(), None, Some("[]")), false).await;
         assert!(matches!(stale.unwrap_err().downcast::<AppError>(), Ok(AppError::Conflict(_))));
         assert_eq!(std::fs::read_to_string(&path)?, written);
 
@@ -191,7 +193,7 @@ mod tests {
             (r#"[{"email":"admin@example.invalid","name":"A"}]"#, "own SysAdmin role"),
             (r#"[{"email":"other@example.invalid","name":"O","role":"SysAdmin"}]"#, "remove yourself"),
         ] {
-            let error = save_list(&path, me, edit(&version, None, Some(text))).await.unwrap_err();
+            let error = save_list(&path, me, edit(&version, None, Some(text)), false).await.unwrap_err();
             assert!(error.to_string().contains(message), "{text}: {error}");
         }
         assert_eq!(std::fs::read_to_string(&path)?, written);
@@ -199,11 +201,11 @@ mod tests {
 
         // JSON text is saved as written.
         let text = "[\n  {\"email\": \"admin@example.invalid\", \"name\": \"Admin\", \"role\": \"SysAdmin\"}\n]\n";
-        save_list(&path, me, edit(&version, None, Some(text))).await?;
+        save_list(&path, me, edit(&version, None, Some(text)), false).await?;
         assert_eq!(std::fs::read_to_string(&path)?, text);
 
         // A file broken by hand is still shown, as text with the problem.
-        let broken = view(&path, br#"[{"email":"x"}]"#, me);
+        let broken = view(&path, br#"[{"email":"x"}]"#, me, false);
         assert!(broken["users"].is_null());
         assert!(broken["problem"].as_str().unwrap().contains("missing field `name`"));
         assert_eq!(broken["text"], r#"[{"email":"x"}]"#);

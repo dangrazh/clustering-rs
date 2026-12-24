@@ -146,6 +146,10 @@ pub struct ProxyJwtConfig {
     pub issuer: String,
     pub audience: String,
     pub jwks_url: String,
+    /// APP_EMAIL_ALLOWLIST: the user list, which gives roles.
+    pub user_list: Option<std::path::PathBuf>,
+    /// APP_JWT_LISTED_ONLY: only people on the user list may use the application.
+    pub listed_only: bool,
 }
 impl ProxyJwtConfig {
     pub fn from_env() -> Result<Self> {
@@ -165,10 +169,24 @@ impl ProxyJwtConfig {
             }),
             "APP_JWT_JWKS_URL must be an https:// URL (http:// only on this machine)"
         );
+        let listed_only = match std::env::var("APP_JWT_LISTED_ONLY").unwrap_or_default().trim().to_ascii_lowercase().as_str() {
+            "" | "false" => false,
+            "true" => true,
+            _ => anyhow::bail!("APP_JWT_LISTED_ONLY must be true or false"),
+        };
+        let user_list = std::env::var_os("APP_EMAIL_ALLOWLIST")
+            .filter(|path| !path.is_empty())
+            .map(std::path::PathBuf::from);
+        ensure!(
+            !listed_only || user_list.is_some(),
+            "APP_JWT_LISTED_ONLY=true needs APP_EMAIL_ALLOWLIST, the list of people who may use the application"
+        );
         Ok(Self {
             issuer: get("APP_JWT_ISSUER")?,
             audience: get("APP_JWT_AUDIENCE")?,
             jwks_url,
+            user_list,
+            listed_only,
         })
     }
 }
@@ -261,7 +279,14 @@ impl Auth {
                 )
                 .await
             }
-            "proxy-jwt" => Self::with_proxy(store, ProxyJwtConfig::from_env()?, ca_bundle()?),
+            "proxy-jwt" => {
+                let auth = Self::with_proxy(store, ProxyJwtConfig::from_env()?, ca_bundle()?)?;
+                // Like allowlist sign-in, a missing or invalid list stops startup.
+                if let Some(path) = auth.proxy.as_ref().and_then(|p| p.user_list.clone()) {
+                    AllowlistConfig { path, session_seconds: 28800, secure_cookie: true }.users().await?;
+                }
+                Ok(auth)
+            }
             _ => anyhow::bail!("APP_AUTH_MODE must be entra, allowlist or proxy-jwt"),
         }
     }
@@ -504,8 +529,22 @@ impl Auth {
                 .unwrap_or("");
             return self.cookie_session(cookies).await;
         };
-        session.role = self.role_from_file(&session.user.email).await?;
+        session.role = match self.proxy_listing(&session.user.email).await? {
+            Some(role) => role,
+            None => return Err(not_listed(&session.user.email)),
+        };
         Ok(session)
+    }
+    /// A proxy user's role from the user list. None when they are not on it although
+    /// APP_JWT_LISTED_ONLY requires it; the default role when there is no list.
+    async fn proxy_listing(&self, email: &str) -> Result<Option<Role>> {
+        let cfg = self.proxy.as_ref().context("Proxy sign-in is not configured")?;
+        let Some(path) = cfg.user_list.clone() else {
+            return Ok(Some(Role::default()));
+        };
+        let config = AllowlistConfig { path, session_seconds: 28800, secure_cookie: true };
+        let role = config.users().await?.get(&email.to_lowercase()).map(|u| u.role);
+        Ok(if cfg.listed_only { role } else { Some(role.unwrap_or_default()) })
     }
     async fn proxy_session(&self, headers: &http::HeaderMap) -> Result<Session> {
         let cfg = self.proxy.as_ref().context("Proxy sign-in is not configured")?;
@@ -552,6 +591,10 @@ impl Auth {
             .collect::<Vec<_>>()
             .join(" ");
         let name = if name.is_empty() { email.clone() } else { name };
+        // People who may not use the application are not registered as users either.
+        if self.proxy_listing(&email).await?.is_none() {
+            return Err(not_listed(&email));
+        }
         let user = self.store.user(&format!("jwt:{email}"), &name, &email).await?;
         let c = self.store.connect().await?;
         let active = c
@@ -698,6 +741,14 @@ pub fn cookie<'a>(header: &'a str, name: &str) -> Option<&'a str> {
             .filter(|(k, _)| *k == name)
             .map(|(_, v)| v)
     })
+}
+
+fn not_listed(email: &str) -> anyhow::Error {
+    tracing::debug!("No access: the token's user is not on the user list (APP_JWT_LISTED_ONLY)");
+    AppError::NoAccess(format!(
+        "{email} has no access to this application. Ask a SysAdmin to add you to its user list."
+    ))
+    .into()
 }
 
 fn validate_proxy_token(token: &str, key: &DecodingKey, cfg: &ProxyJwtConfig) -> Result<ProxyClaims> {

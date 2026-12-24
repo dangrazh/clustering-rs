@@ -195,6 +195,8 @@ fn proxy_config(jwks_url: String) -> ProxyJwtConfig {
         issuer: "https://issuer.example".into(),
         audience: "00000000-0000-4000-8000-000000000009".into(),
         jwks_url,
+        user_list: None,
+        listed_only: false,
     }
 }
 fn proxy_claims() -> Value {
@@ -295,5 +297,47 @@ async fn unreachable_proxy_keys_are_an_error_not_a_sign_out() -> Result<()> {
     let error = result.err().context("signed in without keys")?;
     assert!(error.downcast_ref::<AppError>().is_none(), "{error}");
     assert!(error.to_string().contains("Cannot load the signing keys"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_user_list_gives_proxy_users_roles_and_can_limit_access() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(dir.path().join("data"), 4).await?;
+    let path = dir.path().join("allowed-users.json");
+    std::fs::write(&path, r#"[{"email":"alice@example.invalid","name":"Listed Name","role":"SysAdmin"}]"#)?;
+    let (url, _) = jwks_server().await?;
+    let token = |email: &str| {
+        let mut claims = proxy_claims();
+        claims["email"] = json!(email);
+        bearer(&claims, "test-only-key", Algorithm::RS256)
+    };
+    let refused = |result: Result<Session>| match result {
+        Err(e) => match e.downcast::<AppError>() {
+            Ok(AppError::NoAccess(message)) => message,
+            other => panic!("unexpected {other:?}"),
+        },
+        Ok(_) => panic!("signed in"),
+    };
+
+    // Without APP_JWT_LISTED_ONLY the list only gives roles; everyone else is a User.
+    let mut cfg = proxy_config(url.clone());
+    cfg.user_list = Some(path.clone());
+    let open = Auth::with_proxy(store.clone(), cfg.clone(), None)?;
+    let alice = open.session(&token("alice@example.invalid")?).await?;
+    assert_eq!((alice.role, alice.user.name.as_str()), (Role::SysAdmin, "Alice Example"));
+    assert_eq!(open.session(&token("bob@example.invalid")?).await?.role, Role::User);
+
+    // With it, unlisted people are refused and not registered.
+    cfg.listed_only = true;
+    let listed = Auth::with_proxy(store.clone(), cfg, None)?;
+    assert_eq!(listed.session(&token("alice@example.invalid")?).await?.role, Role::SysAdmin);
+    let message = refused(listed.session(&token("carol@example.invalid")?).await);
+    assert!(message.contains("carol@example.invalid has no access"), "{message}");
+    assert!(store.users().await?.iter().all(|u| u.email != "carol@example.invalid"));
+    // Removing someone from the list refuses their next request, also with a verified token.
+    std::fs::write(&path, r#"[{"email":"bob@example.invalid","name":"Bob"}]"#)?;
+    refused(listed.session(&token("alice@example.invalid")?).await);
+    assert_eq!(listed.session(&token("bob@example.invalid")?).await?.role, Role::User);
     Ok(())
 }

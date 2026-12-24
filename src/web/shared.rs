@@ -31,7 +31,7 @@ pub(super) fn error_response(error: &anyhow::Error) -> Response<BoxBody> {
     }
     let status = match error.downcast_ref::<AppError>() {
         Some(AppError::Unauthorized) => StatusCode::UNAUTHORIZED,
-        Some(AppError::Forbidden) => StatusCode::FORBIDDEN,
+        Some(AppError::Forbidden | AppError::NoAccess(_)) => StatusCode::FORBIDDEN,
         Some(AppError::Conflict(_) | AppError::Archived) => StatusCode::CONFLICT,
         Some(AppError::Missing(_)) => StatusCode::NOT_FOUND,
         Some(AppError::Busy) => StatusCode::SERVICE_UNAVAILABLE,

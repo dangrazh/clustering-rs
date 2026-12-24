@@ -8,6 +8,7 @@ const ROLES = ["User", "Read Only User", "SysAdmin"];
 const MODE_NOTES = {
   allowlist: "Only the people on this list can sign in. Changes apply immediately.",
   "proxy-jwt": "Everyone signed in by the proxy can use the app. This list only assigns roles; people not listed are Users. Changes apply immediately.",
+  "proxy-jwt-listed": "Only the people on this list can use the app; the proxy signs them in. Changes apply immediately.",
   entra: "This list assigns roles to people who sign in with Entra; people not listed are Users. Changes apply immediately.",
 };
 
@@ -153,7 +154,8 @@ export async function openUserAdmin() {
   function show(value, message = "") {
     data = value;
     dirty = listChanged = textChanged = false;
-    note.textContent = `${MODE_NOTES[value.mode] || MODE_NOTES.entra} File: ${value.path}`;
+    const mode = value.mode === "proxy-jwt" && value.listedOnly ? "proxy-jwt-listed" : value.mode;
+    note.textContent = `${MODE_NOTES[mode] || MODE_NOTES.entra} File: ${value.path}`;
     problem.textContent = value.problem ? `The file does not pass the checks: ${value.problem} Repair it in the JSON view.` : "";
     text.value = value.text;
     rows = value.users ? value.users.map((u) => ({ email: u.email, name: u.name, role: u.role || "User" })) : [];

@@ -38,6 +38,9 @@ pub enum AppError {
     Missing(String),
     #[error("The server is busy. Retry shortly.")]
     Busy,
+    /// Signed in, but not allowed to use the application at all.
+    #[error("{0}")]
+    NoAccess(String),
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct User {

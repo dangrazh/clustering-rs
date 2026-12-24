@@ -174,7 +174,8 @@ APP_JWT_ISSUER=<issuer>            # the tokens' exact "iss" value
 APP_JWT_AUDIENCE=<audience>        # the tokens' exact "aud" value (or one of them)
 APP_JWT_JWKS_URL=https://<issuer-host>/<path-to-signing-keys>
 APP_JWT_CA_FILE=/etc/ssl/certs/ca-certificates.crt   # optional, see below
-APP_EMAIL_ALLOWLIST=/config/allowed-users.json        # optional: roles only
+APP_EMAIL_ALLOWLIST=/config/allowed-users.json        # optional: roles (and access, see below)
+APP_JWT_LISTED_ONLY=false                             # true: only listed people may use the app
 ```
 
 | Variable | Meaning |
@@ -182,11 +183,12 @@ APP_EMAIL_ALLOWLIST=/config/allowed-users.json        # optional: roles only
 | `APP_JWT_ISSUER` | Required. Tokens whose `iss` differs are rejected. |
 | `APP_JWT_AUDIENCE` | Required. Tokens whose `aud` does not contain it are rejected. |
 | `APP_JWT_JWKS_URL` | Required. The issuer's public signing keys (JWKS); `https://`, or `http://` for `localhost` only. |
+| `APP_JWT_LISTED_ONLY` | Optional, `true` or `false` (default). `true` admits only the people on the `APP_EMAIL_ALLOWLIST` list, which is then required. |
 | `APP_JWT_CA_FILE` | Optional PEM file of additional trusted root certificates for the JWKS URL, e.g. the company CA or the system bundle. Without it, only well-known public CAs are trusted. |
 
 Each token must be signed with RS256 by a key in the JWKS (named by the token's `kid`), be within its `nbf`–`exp` validity (60 seconds tolerance), and carry a valid `email`. The display name is `given_name` and `family_name`, or the email when both are missing. The `roles` claim is ignored. The keys are fetched when first needed and then hourly; a token naming an unknown key (key rotation) refreshes them, at most once a minute. If the keys cannot be loaded, requests fail with an error and a WARN log instead of signing the user out.
 
-The normalized email is the identity (`jwt:<email>`), separate from Entra and allowlist identities of the same person. Users appear in the reviewer directory after their first request. Everyone the proxy lets through may use the app as a `User`. If `APP_EMAIL_ALLOWLIST` is set, its file gives roles (`SysAdmin`, `Read Only User`); people not listed keep `User`. A verified token is trusted for up to five minutes, so a deactivated user is refused within five minutes. Shared changes still require the CSRF token from `/api/me`, which stays the same for a user across token renewals and restarts.
+The normalized email is the identity (`jwt:<email>`), separate from Entra and allowlist identities of the same person. Users appear in the reviewer directory after their first request. Everyone the proxy lets through may use the app as a `User`. If `APP_EMAIL_ALLOWLIST` is set, its file gives roles (`SysAdmin`, `Read Only User`); people not listed keep `User`. With `APP_JWT_LISTED_ONLY=true`, people not on the list are refused: the page shows that they have no access and whom to ask, every request answers 403, and they are not registered as users. The list is read on every request, so adding or removing someone (e.g. in Sysadmin → User Admin) applies to their next request. As in allowlist mode, a missing or invalid list stops startup; if it later becomes unreadable, requests fail until it is repaired. A verified token is trusted for up to five minutes, so a deactivated user is refused within five minutes. Shared changes still require the CSRF token from `/api/me`, which stays the same for a user across token renewals and restarts.
 
 The proxy must replace any `Authorization` header sent by the browser, and the app's port must only be reachable through the proxy (bind to `127.0.0.1`, or restrict the port with a firewall), so that tokens copied elsewhere cannot be replayed against it directly. With `APP_LOG_LEVEL=DEBUG`, every refused request logs its reason, e.g. a missing bearer token, a wrong issuer or audience, an expired token or an unknown key.
 
